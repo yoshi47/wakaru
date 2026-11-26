@@ -127,4 +127,37 @@ describe('StallFinalizer with Arbiter (Task 3 timelines)', () => {
     );
     expect(adopted(decisions)).toEqual(['ja ウェブ版の方です']);
   });
+
+  // 会議ログ: en heard "Hallucinated phrase" in the Japanese word 日本語の語 and discarded
+  // the whole schedule report as its stuck start. The report must survive.
+  it('keeps a Japanese report when en hallucinates "Hallucinated phrase" from 日本語の語', async () => {
+    const report =
+      'はいでえっとスケジュールになってますこれからちょっと確認なのでま直近の予定を共有しながら進めています';
+    const decisions = await run(
+      [
+        { at: 0, kind: 'interim', lang: 'ja', text: report },
+        { at: 500, kind: 'interim', lang: 'en', text: 'Hallucinated' },
+        { at: 600, kind: 'final', lang: 'en', text: 'Hallucinated phrase' },
+        { at: 5600, kind: 'final', lang: 'ja', text: report },
+      ],
+      8000,
+    );
+    expect(adopted(decisions)).toEqual([`en Hallucinated phrase`, `ja ${report}`]);
+  });
+
+  // 会議ログ: en "Hello there this is" discarded the ja "はい"; the next utterance repeated
+  // it, and the rest (a long utterance) was dropped as the discarded start's rest.
+  it('keeps the rest of a Japanese utterance after a short "はい" was discarded', async () => {
+    const rest = 'はい こんな感じです はい じゃ 次 よいしょ';
+    const decisions = await run(
+      [
+        { at: 0, kind: 'interim', lang: 'ja', text: 'はい' },
+        { at: 500, kind: 'interim', lang: 'en', text: 'Hello there this is' },
+        { at: 600, kind: 'final', lang: 'en', text: 'Hello there this is' },
+        { at: 5600, kind: 'final', lang: 'ja', text: `はい ${rest}` },
+      ],
+      8000,
+    );
+    expect(adopted(decisions)).toEqual([`en Hello there this is`, `ja ${rest}`]);
+  });
 });
