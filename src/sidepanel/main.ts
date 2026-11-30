@@ -4,7 +4,7 @@ import type { Direction, PrepareProgress, TranslatorBackend } from '../mt/backen
 import { ChromeBackend } from '../mt/chrome';
 import { PlamoBackend } from '../mt/plamo/backend';
 import { loadSettings, saveSettings, type LangMode, type Settings } from '../settings';
-import { loadTarget, onTargetChange, type Target } from '../shared/target';
+import { loadTarget, onTargetChange, saveTarget, targetAlive, type Target } from '../shared/target';
 import { modelFile } from '../mt/plamo/modelStore';
 import { languageDetectorApi, speechRecognition, translatorApi } from '../types/web-ai';
 import { FIRST_MESSAGE, FIRST_RUN_LABEL, MODEL_MB } from './messages';
@@ -121,6 +121,7 @@ window.addEventListener('resize', placeHints);
 /** Which setting the shared note was focused from, to return the focus when it unlocks. */
 let noteFrom: 'engine' | 'lang' | 'mic' | null = null;
 const titleEl = byId('target-title');
+const retargetButton = byId<HTMLButtonElement>('retarget');
 const bannerEl = byId('banner');
 const heroText = byId('hero-text');
 const heroStart = byId<HTMLButtonElement>('start-hero');
@@ -135,6 +136,9 @@ const HERO_TEXT: Partial<Record<State, string>> = {
   error: '',
 };
 const STOPPED_MESSAGE = '停止しました。「開始」でもう一度聞き取ります';
+const TARGET_GONE_MESSAGE =
+  '対象のタブが閉じられました。今のタブを対象にするか、会議のタブでアイコンを押してください';
+const NO_TARGET_MESSAGE = '会議のタブでアイコンを押すと、そのタブを対象にします';
 const QUIET: ReadonlySet<State> = new Set(['starting', 'running', 'stopping']);
 const engineStatus = byId('engine-status');
 const streamEl = byId('subtitles');
@@ -186,6 +190,8 @@ let runs = 0;
 let langNeedsPrepare = false;
 const windowId = (await chrome.windows.getCurrent()).id;
 let target: Target | null = null;
+/** The target tab is gone (closed or moved): 開始 waits for a new target. */
+let targetGone = false;
 /** The mic is not active in this run (it failed to start, or the device was removed). */
 let micFailure = false;
 /** The permission window already open, so that repeated 開始 does not make a second one. */
@@ -221,6 +227,9 @@ function render(): void {
   const focusOnHeroMic = heroMicSetup.contains(active);
   document.body.dataset.state = state;
   const enabled = CONTROLS[state];
+  // 開始 without a target would only fail: it waits for one, while the banner offers the current tab.
+  const needsTarget = targetGone || !target;
+  document.body.toggleAttribute('data-target-missing', needsTarget);
   // 開始 gives way to the model download when PLaMo's model is missing: the download is its own
   // step, so that pressing 開始 does not start a 573MB download. The top-bar 開始 stays, disabled.
   const first = isFirstRun(state, backend.id, modelMissing);
@@ -231,18 +240,28 @@ function render(): void {
   wasFirstRun = first;
   for (const [control, button] of Object.entries(buttons)) {
     const on = enabled.includes(control as Control);
-    button.disabled = !on || (control === 'start' && first) || (control === 'export' && transcript.size === 0);
+    button.disabled =
+      !on ||
+      (control === 'start' && (first || needsTarget)) ||
+      (control === 'export' && transcript.size === 0);
     if (ACTIONS.has(control as Control)) button.hidden = !on;
   }
   heroStart.textContent = first ? `ダウンロード（${MODEL_MB}MB）` : '開始';
   chromeHero.hidden = !(first && chromeAvailable);
   chromeHero.disabled = chromeHero.hidden;
   heroStart.hidden = !enabled.includes('start');
-  heroStart.disabled = heroStart.hidden;
+  // The first-run download does not capture the tab, so it stays available without a target.
+  heroStart.disabled = heroStart.hidden || (!first && needsTarget);
+  retargetButton.hidden =
+    !needsTarget || state === 'starting' || state === 'running' || state === 'stopping';
   busyButton.hidden = !BUSY.has(state);
   busyButton.setAttribute('aria-label', STATE_LABEL[state]);
   if (focusInActions && !actionsEl.contains(document.activeElement)) {
-    actionsEl.querySelector<HTMLButtonElement>('button:not([hidden])')?.focus();
+    // 開始 disabled by a missing target: the banner's action is what the user needs next.
+    const next = retargetButton.hidden
+      ? actionsEl.querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)')
+      : retargetButton;
+    next?.focus();
   }
   const settingsLocked = !enabled.includes('engine');
   engineField.disabled = settingsLocked;
@@ -295,7 +314,9 @@ function render(): void {
   // percentage stays on the bar: in the live region it would be announced every 8MB.
   const engineStep = readiness.engine;
   const progress = state === 'preparing' && engineStep.status === 'working' ? engineStep : null;
-  const text = progress?.detail || message;
+  // A missing target says more than the state's own line, but not more than an error or a download.
+  const targetNotice = targetGone ? TARGET_GONE_MESSAGE : !target ? NO_TARGET_MESSAGE : '';
+  const text = progress?.detail || (targetNotice && state !== 'error' ? targetNotice : message);
   // Rewriting the same text is announced again by some screen readers.
   if (messageEl.textContent !== text) messageEl.textContent = text;
   progressEl.hidden = progress?.ratio === undefined;
@@ -315,7 +336,8 @@ function render(): void {
   const micNotice = state === 'running' && micFailure;
   const quiet =
     !text ||
-    (!micNotice &&
+    (!needsTarget &&
+      !micNotice &&
       state !== 'error' &&
       (progress?.ratio !== undefined ||
         !hasSubtitles ||
@@ -330,7 +352,14 @@ function render(): void {
         ? message || FIRST_RUN_LABEL
         : (HERO_TEXT[state] ?? (text || READY_MESSAGE));
   engineStatus.textContent = engineStatusText();
-  titleEl.textContent = target ? target.title || `タブ ${target.tabId}` : 'アイコンを押したタブ';
+  const name = target ? target.title || '対象のタブ' : '';
+  titleEl.textContent = !target
+    ? '対象のタブなし'
+    : targetGone
+      ? target.title
+        ? `閉じたタブ: ${target.title}`
+        : '閉じたタブ'
+      : name;
   titleEl.title = titleEl.textContent;
 }
 
@@ -516,6 +545,11 @@ function onPrimaryClick(): void {
     if (dispatch('prepare', '準備しています')) void prepareAll();
     return;
   }
+  if (!target || targetGone) {
+    message = targetGone ? TARGET_GONE_MESSAGE : NO_TARGET_MESSAGE;
+    render();
+    return;
+  }
   if (state === 'ready') {
     if (backend instanceof PlamoBackend && backend.reloading) {
       message = 'PLaMo を読み込み直しています。少し待ってから「開始」を押してください';
@@ -640,6 +674,11 @@ function tryPendingStart(): void {
   micGranted = false;
   if (!pendingStart) return;
   pendingStart = false;
+  if (!target || targetGone) {
+    message = targetGone ? TARGET_GONE_MESSAGE : NO_TARGET_MESSAGE;
+    render();
+    return;
+  }
   // The permission page can be open while the user changes a setting: do not start with packs
   // that the change invalidated, or an engine that is no longer loaded.
   if (state !== 'ready' || langNeedsPrepare || !backend.ready) {
@@ -679,6 +718,11 @@ chrome.runtime.onMessage.addListener((msg: unknown) => {
   if (micPermissionWindowId === null) tryPendingStart();
 });
 
+// The target tab closed: 開始 would only fail, so it waits for a new target.
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === target?.tabId) markTargetGone();
+});
+
 async function startSession(trustedGrant = false): Promise<void> {
   micFailure = false;
   // A new attempt supersedes a start that was waiting for the permission page.
@@ -687,9 +731,14 @@ async function startSession(trustedGrant = false): Promise<void> {
   // Before any await: a second click would try to capture the tab twice.
   if (!dispatch('start', '開始しています')) return;
   const tab = target;
-  if (!tab || (settings.langMode !== 'ja' && !detector)) {
-    dispatch('startFailed', tab ? '準備ができていません。もう一度「開始」を押してください' : '対象タブがありません。会議のタブでアイコンを押してください');
-    void loadTarget().then(acceptTarget);
+  if (!tab || targetGone) {
+    dispatch('startFailed', targetGone ? TARGET_GONE_MESSAGE : NO_TARGET_MESSAGE);
+    reloadTarget();
+    return;
+  }
+  if (settings.langMode !== 'ja' && !detector) {
+    dispatch('startFailed', '準備ができていません。もう一度「開始」を押してください');
+    reloadTarget();
     return;
   }
   if (settings.mic && !trustedGrant) {
@@ -737,9 +786,9 @@ async function startSession(trustedGrant = false): Promise<void> {
           session = null;
           subtitles.endRun();
           if (fatal) dispatch('fail', `${reason ?? '止まりました'}。「開始」でやり直します`);
-          else dispatch('ended', reason ?? STOPPED_MESSAGE);
+          else dispatch('ended', targetGone ? TARGET_GONE_MESSAGE : (reason ?? STOPPED_MESSAGE));
           // A target set in this window while running was held back.
-          void loadTarget().then(acceptTarget);
+          reloadTarget();
         },
         onMicEnded: () => {
           micFailure = true;
@@ -753,7 +802,7 @@ async function startSession(trustedGrant = false): Promise<void> {
     // The device can end between startTabAudio returning and this point: keep that notice.
     const micEndedDuringStart = micFailure;
     micFailure ||= started.micError !== undefined;
-    const name = tab.title || `タブ ${tab.tabId}`;
+    const name = tab.title ? `「${tab.title}」` : '対象のタブ';
     dispatch(
       'started',
       started.micError
@@ -761,15 +810,21 @@ async function startSession(trustedGrant = false): Promise<void> {
         : micEndedDuringStart
           ? 'マイクが外れました。タブ音声だけで続けます。マイクをつないでから、停止して「開始」し直してください'
           : started.mic
-            ? `「${name}」の音声とマイクを聞き取っています`
-            : `「${name}」の音声を聞き取っています`,
+            ? `${name}の音声とマイクを聞き取っています`
+            : `${name}の音声を聞き取っています`,
     );
   } catch (e) {
-    log(`start failed: ${err(e)}`);
+    const reason = err(e);
+    log(`start failed: ${reason}`);
     subtitles.endRun();
-    dispatch('startFailed', `開始できませんでした: ${err(e)}。もう一度「開始」を押してください`);
+    dispatch(
+      'startFailed',
+      targetGone || reason.includes('キャプチャ対象のタブが終了しました')
+        ? TARGET_GONE_MESSAGE
+        : `開始できませんでした: ${reason}。もう一度「開始」を押してください`,
+    );
     // A target set in this window while starting was held back.
-    void loadTarget().then(acceptTarget);
+    reloadTarget();
   }
 }
 
@@ -787,6 +842,8 @@ buttons.clear.addEventListener('click', () => {
   render();
   log('cleared');
 });
+
+retargetButton.addEventListener('click', () => void retargetToActiveTab());
 
 buttons.export.addEventListener('click', () => {
   if (transcript.size === 0) return;
@@ -954,17 +1011,85 @@ copyButton.addEventListener('click', async () => {
 });
 byId('clear-log').addEventListener('click', () => logView.clearLog());
 
+/** Loads this window's target again: after a session, or when the stored one changed. */
+function reloadTarget(): void {
+  if (windowId === undefined) return;
+  void loadTarget(windowId).then(acceptTarget);
+}
+
+/** The target tab is gone: 開始 waits until the user picks the current tab or clicks the icon. */
+function markTargetGone(): void {
+  if (!target || targetGone) return;
+  targetGone = true;
+  log(`target ${target.tabId} is gone`);
+  // The stored target is left as it is: a click on another tab may have replaced it while this
+  // session ran, and that newer target is the one to use after the session.
+  // An error stays in the banner: it is why the next 開始 may fail again. The title and the
+  // banner's button still say that the target is gone.
+  if (state !== 'starting' && state !== 'running' && state !== 'stopping' && state !== 'error') {
+    message = TARGET_GONE_MESSAGE;
+  }
+  render();
+}
+
+/** Makes the active tab of this window the target: the tab the user is looking at now. */
+async function retargetToActiveTab(): Promise<void> {
+  if (windowId === undefined) return;
+  if (state === 'starting' || state === 'running' || state === 'stopping') return;
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  if (tab?.id === undefined) {
+    log('no active tab to retarget');
+    return;
+  }
+  const next: Target = { tabId: tab.id, title: tab.title ?? '', windowId };
+  target = next;
+  targetGone = false;
+  await saveTarget(next).catch((e: unknown) => log(`target save failed: ${err(e)}`));
+  // The tab may have closed while the target was being saved.
+  if (!(await targetAlive(next))) {
+    markTargetGone();
+    return;
+  }
+  // The target messages belong to the missing state: the new target replaces them.
+  if (message === TARGET_GONE_MESSAGE || message === NO_TARGET_MESSAGE) message = '';
+  log(`target ${next.tabId}`);
+  render();
+  focusPrimary();
+}
+
+/** After the retarget button hides: the keyboard user lands on the action it enabled. */
+function focusPrimary(): void {
+  const next =
+    !buttons.start.hidden && !buttons.start.disabled
+      ? buttons.start
+      : !heroStart.hidden && !heroStart.disabled
+        ? heroStart
+        : actionsEl.querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)');
+  next?.focus();
+}
+
 /**
- * The target is shared by every window (storage.session): a panel takes only the one set in its
- * own window, and keeps its target while a session may be using it.
+ * The target is per window (storage.session): a panel takes only its own, and keeps it while a
+ * session may be using it.
  */
 function acceptTarget(t: Target | null): void {
-  if (!t || t.windowId !== windowId) return;
+  if (!t) {
+    // This window's target was cleared: its tab is gone.
+    if (target && !targetGone) {
+      targetGone = true;
+      render();
+    }
+    return;
+  }
+  if (t.windowId !== windowId) return;
   if (state === 'starting' || state === 'running' || state === 'stopping') {
     if (t.tabId !== target?.tabId) log(`target ${t.tabId} held back while ${state}`);
     return;
   }
   target = t;
+  targetGone = false;
+  // The target messages belong to the missing state: the new target replaces them.
+  if (message === TARGET_GONE_MESSAGE || message === NO_TARGET_MESSAGE) message = '';
   render();
 }
 
@@ -972,8 +1097,25 @@ function acceptTarget(t: Target | null): void {
 // from the start when PLaMo's model is missing.
 if (backend instanceof PlamoBackend) modelMissing = !(await modelFile());
 // Listen before reading, so that a change made while reading is not missed.
-onTargetChange(acceptTarget);
-acceptTarget(await loadTarget());
+if (windowId !== undefined) onTargetChange(windowId, acceptTarget);
+const loaded = windowId === undefined ? null : await loadTarget(windowId);
+if (loaded) {
+  const alive = await targetAlive(loaded);
+  // A click on another tab can land while the check runs: that target is newer.
+  // TS sees target as null here (only acceptTarget sets it); the listener may have set it already.
+  const latest = target as Target | null;
+  if (!latest || latest.tabId === loaded.tabId) {
+    if (alive) {
+      acceptTarget(loaded);
+    } else {
+      target = loaded;
+      targetGone = true;
+      message = TARGET_GONE_MESSAGE;
+    }
+  }
+}
+// No stored target: a listener may have set a newer one while this read ran.
+if (!target) message = NO_TARGET_MESSAGE;
 render();
 
 if (!demo) void checkChrome();
@@ -982,7 +1124,9 @@ if (demo) {
   // The demo's first-run scene is PLaMo's; a saved Chrome choice would hide it.
   backend = makeBackend('plamo');
   const { mountDemo } = await import('./demo');
-  target ??= { tabId: 0, title: 'Weekly sync – Google Meet', windowId: windowId ?? 0 };
+  // The sample scenes assume a target, whatever a real panel left in storage.
+  target = { tabId: 0, title: 'Weekly sync – Google Meet', windowId: windowId ?? 0 };
+  targetGone = false;
   mountDemo({
     subtitles,
     transcript,
