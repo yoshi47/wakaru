@@ -112,7 +112,8 @@ export class Session {
         opts.events.onLog('microphone ended: continuing with the tab audio');
         opts.events.onMicEnded?.();
       },
-      onEnded: () => void s.stop('キャプチャ対象のタブが終了しました。アイコンを押し直してください'),
+      onEnded: () =>
+        void s.stop('キャプチャ対象のタブが終了しました。今のタブを対象にするか、アイコンを押し直してください'),
     });
     const langs = LANGS[opts.settings.langMode];
     s.#recognizer = new DualRecognizer(
