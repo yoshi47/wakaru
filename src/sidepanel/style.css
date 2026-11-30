@@ -750,6 +750,7 @@ body[data-downloading] .stream .hero {
 .banner {
   grid-row: 2;
   display: grid;
+  gap: var(--space-1);
   padding: var(--space-2) var(--space-4);
   border-block-end: var(--border);
   background: var(--surface);
@@ -774,6 +775,10 @@ body[data-downloading] .stream .hero {
   font-size: var(--text-sm);
   line-height: 1.5;
   color: var(--muted);
+}
+
+.banner .link-button {
+  justify-self: start;
 }
 
 body[data-state='error'] .banner {
@@ -810,6 +815,15 @@ body[data-state='running'] .dot {
 
 body[data-state='error'] .dot {
   background: var(--danger);
+}
+
+/* No tab to listen to: the dot says so, and the title says whether it closed or was never set. */
+body[data-target-missing] .dot {
+  background: var(--muted);
+}
+
+body[data-target-missing] .target-title {
+  color: var(--muted);
 }
 
 @media (prefers-reduced-motion: no-preference) {
