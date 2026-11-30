@@ -157,16 +157,14 @@
           <textarea id="glossary" rows="6" aria-label="用語集" aria-describedby="glossary-hint"></textarea>
         </section>
         <details class="more">
-          <summary>不具合の報告用ログ（発話は既定で伏せます）</summary>
+          <summary>不具合の報告用ログ</summary>
           <textarea id="log" readonly rows="8" aria-label="ログ"></textarea>
-          <label class="check">
-            <input type="checkbox" id="log-speech" />
-            <span>発話もログに表示する</span>
-          </label>
-          <div class="row">
-            <button id="copy-log" class="secondary" type="button">ログをコピー</button>
-            <button id="clear-log" class="secondary" type="button">ログを消す</button>
+          <div class="row log-actions">
+            <button id="copy-log" class="secondary" type="button" aria-label="ログを発話ごとコピー">コピー</button>
+            <button id="copy-log-redacted" class="secondary" type="button" aria-label="ログを、発話を伏せてコピー">発話を伏せてコピー</button>
+            <button id="clear-log" class="link-button" type="button">ログを消す</button>
           </div>
+          <p id="log-status" class="hint log-status" aria-live="polite"></p>
         </details>
       </div>
     </div>
