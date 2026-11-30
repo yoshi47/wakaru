@@ -218,19 +218,112 @@ describe('StallFinalizer after finalizing (the recognizer keeps running)', () =>
     expect(s.discarded).toEqual([]);
   });
 
-  // The known duplicate: tick finalized two pieces, and the late final repeats both. onRealFinal
-  // only cuts the last piece, so the whole final passes. The paragraph revise (next PR) replaces
-  // the run instead of adding it again.
-  it('passes the whole late final after two stalls, a known duplicate until revise', () => {
+  it('drops a late final that repeats two stalled pieces', () => {
     const s = make();
     const first = 'はいでえっとスケジュールになってますこれまちょっと借り入れなので';
     const second = 'ま直近12月1日ウェブサイト公開とスポンサー募集開始目標で動いてます';
     s.update('ja', 1, first, 0);
     expect(s.tick(1200)).toHaveLength(1);
-    s.update('ja', 1, second, 2000);
-    expect(s.tick(3200)).toHaveLength(1);
-    expect(s.onRealFinal('ja', 1, first + second, 5600)).toBe(first + second);
+    s.update('ja', 1, first + second, 2000);
+    expect(s.tick(3200)).toEqual([{ lang: 'ja', text: second, at: 2000, synthetic: true }]);
+    expect(s.onRealFinal('ja', 1, first + second, 5600)).toBeNull();
     expect(s.discarded).toEqual([]);
+  });
+
+  // 2026-11-30 11:02:28-11:02:44: a third interim repeated the two stalled pieces before it, and
+  // was finalized again as a whole, then the final repeated all three.
+  it('cuts every stalled piece off a later interim and the final', () => {
+    const s = make();
+    const a = 'であとやろうと思ってるのは定期契約のデータローダーとかですね';
+    const b = 'でこれはえっとそんなに大きいプロジェクトではないのでま';
+    const c = 'あのここに記載しなくてもいいかなと思っているんですけど';
+    s.update('ja', 1, a, 0);
+    s.tick(1200);
+    s.update('ja', 1, a + b, 2000);
+    expect(s.tick(3200).map((f) => f.text)).toEqual([b]);
+    s.update('ja', 1, a + b + c, 4000);
+    expect(s.tick(5200).map((f) => f.text)).toEqual([c]);
+    expect(s.onRealFinal('ja', 1, `${a}${b}${c} これ も まだ やっ て ない`, 6000)).toBe('これ も まだ やっ て ない');
+  });
+
+  // 2026-11-30 10:32:29-10:32:33: the English final repeated both stalled pieces.
+  it('cuts every stalled piece off an English final', () => {
+    const s = make();
+    s.update('en', 1, 'And then a few other things', 0);
+    expect(s.tick(1200).map((f) => f.text)).toEqual(['And then a few other things']);
+    s.update('en', 1, 'And then a few other things try to get that done', 2000);
+    expect(s.tick(3200).map((f) => f.text)).toEqual(['try to get that done']);
+    expect(s.onRealFinal('en', 1, 'And then a few other things try to get that done today', 3500)).toBe('today');
+  });
+
+  it('cuts a piece flushed after a stalled one off the late final', () => {
+    const s = make();
+    s.update('ja', 1, '定期契約のデータローダーとかですね', 0);
+    s.tick(1200);
+    s.update('ja', 1, '定期契約のデータローダーとかですね仕様検討中です', 2000);
+    expect(s.flush('ja', 1, 2100)?.text).toBe('仕様検討中です');
+    expect(s.onRealFinal('ja', 1, '定期 契約 の データ ローダー と か です ね 仕様 検討 中 です', 2500)).toBeNull();
+  });
+
+  // The interim joins every open result: Chrome may close only the first of the stalled run.
+  it('drops a final that repeats only the first stalled piece, and still cuts the rest', () => {
+    const s = make();
+    const first = '定期契約のデータローダーとかですね';
+    const second = '仕様検討中です';
+    s.update('ja', 1, first, 0);
+    s.tick(1200);
+    s.update('ja', 1, first + second, 2000);
+    s.tick(3200);
+    expect(s.onRealFinal('ja', 1, '定期 契約 の データ ローダー と か です ね', 3500)).toBeNull();
+    s.update('ja', 1, second, 3500);
+    expect(s.tick(9000)).toEqual([]);
+    expect(s.onRealFinal('ja', 1, '仕様 検討 中 です 来年 です', 9500)).toBe('来年 です');
+  });
+
+  it('starts over when a later interim no longer repeats the stalled pieces', () => {
+    const s = make();
+    s.update('ja', 1, 'まうちのチームで', 0);
+    s.tick(1200);
+    s.update('ja', 1, 'えっとまうちのチームで論点を', 2000);
+    expect(s.tick(3200).map((f) => f.text)).toEqual(['えっとまうちのチームで論点を']);
+  });
+
+  // A known limit: the second piece did not repeat the first, so the run is not known as one, and
+  // the final repeating both passes whole. The paragraph revise (docs/plans/2026-11-25-paragraphs.md)
+  // is for this.
+  it('passes the whole late final when the second piece did not repeat the first, a known duplicate', () => {
+    const s = make();
+    const first = 'はいでえっとスケジュールになってますこれまちょっと借り入れなので';
+    const second = 'ま直近12月1日ウェブサイト公開とスポンサー募集開始目標で動いてます';
+    s.update('ja', 1, first, 0);
+    s.tick(1200);
+    s.update('ja', 1, second, 2000);
+    s.tick(3200);
+    expect(s.onRealFinal('ja', 1, first + second, 5600)).toBe(first + second);
+  });
+
+  it('passes on what follows a finalized piece and a discarded one', () => {
+    const s = make();
+    s.update('en', 1, 'I think', 0);
+    s.tick(1200);
+    s.update('en', 1, 'I think we', 2000);
+    s.update('ja', 1, 'うん', 2500); // heard after "we" stopped: "we" is a stuck start
+    s.onRealFinal('ja', 1, 'うん', 2600);
+    expect(s.tick(3800)).toEqual([]);
+    expect(s.discarded).toEqual([['en', 'we']]);
+    expect(s.onRealFinal('en', 1, 'I think we should ship it on Wednesday', 5000)).toBe('should ship it on Wednesday');
+  });
+
+  it('passes on what follows a discarded piece and a finalized one', () => {
+    const s = make();
+    s.update('en', 1, 'So', 0);
+    s.update('ja', 1, 'そうですね', 500);
+    s.onRealFinal('ja', 1, 'そう です ね', 600);
+    expect(s.tick(1800)).toEqual([]);
+    expect(s.discarded).toEqual([['en', 'So']]);
+    s.update('en', 1, 'So the release', 3000);
+    expect(s.tick(4200).map((f) => f.text)).toEqual(['the release']);
+    expect(s.onRealFinal('en', 1, 'So the release is next week', 5000)).toBe('is next week');
   });
 
   // 2026-11-25 11:29:23: en "Hi hi this is" discarded the ja "はい"; the next utterance repeated
