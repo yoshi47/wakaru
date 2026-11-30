@@ -88,7 +88,6 @@ const heroMicEl = byId<HTMLInputElement>('hero-mic');
 const micEl = byId<HTMLInputElement>('mic');
 const micPermissionButton = byId<HTMLButtonElement>('mic-permission');
 const micBadge = byId('mic-badge');
-const logSpeechEl = byId<HTMLInputElement>('log-speech');
 const engineHint = byId('engine-hint');
 const glossaryEl = byId<HTMLTextAreaElement>('glossary');
 const messageEl = byId('message');
@@ -994,21 +993,24 @@ window.addEventListener('pagehide', saveGlossary);
 
 byId('to-latest').addEventListener('click', () => subtitles.scrollToLatest());
 
-// The log is copyable: quoted speech stays hidden unless the user asks for it.
-logSpeechEl.addEventListener('change', () => logView.setRedact(!logSpeechEl.checked));
-
-const copyButton = byId<HTMLButtonElement>('copy-log');
-let copyReset: ReturnType<typeof setTimeout> | undefined;
-copyButton.addEventListener('click', async () => {
-  clearTimeout(copyReset);
-  try {
-    await navigator.clipboard.writeText(logView.logText);
-    copyButton.textContent = 'コピーしました';
-  } catch {
-    copyButton.textContent = 'コピーできませんでした';
-  }
-  copyReset = setTimeout(() => (copyButton.textContent = 'ログをコピー'), 1500);
-});
+const logStatus = byId('log-status');
+let logStatusReset: ReturnType<typeof setTimeout> | undefined;
+function bindLogCopy(id: string, redactSpeech: boolean, done: string): void {
+  byId(id).addEventListener('click', async () => {
+    clearTimeout(logStatusReset);
+    // Emptied before the await: a screen reader skips a message equal to the one already there.
+    logStatus.textContent = '';
+    try {
+      await navigator.clipboard.writeText(logView.logText(redactSpeech));
+      logStatus.textContent = done;
+    } catch {
+      logStatus.textContent = 'コピーできませんでした';
+    }
+    logStatusReset = setTimeout(() => (logStatus.textContent = ''), 2000);
+  });
+}
+bindLogCopy('copy-log', false, 'コピーしました');
+bindLogCopy('copy-log-redacted', true, '発話を伏せてコピーしました');
 byId('clear-log').addEventListener('click', () => logView.clearLog());
 
 /** Loads this window's target again: after a session, or when the stored one changed. */

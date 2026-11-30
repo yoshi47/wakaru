@@ -1048,3 +1048,20 @@ body[data-target-missing] .target-title {
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+
+.log-actions {
+  align-items: center;
+}
+
+/* Below the buttons, not in their labels: a longer label drops ログを消す to a new line at 360px. */
+/* The line is kept while empty, so the buttons above do not move when a message comes and goes. */
+.log-status {
+  min-block-size: 1lh;
+  margin: 0;
+}
+
+/* Clearing is rarer than copying, and must not read as a third copy option. */
+.log-actions .link-button {
+  margin-inline-start: auto;
+  color: var(--muted);
+}

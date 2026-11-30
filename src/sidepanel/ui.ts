@@ -177,8 +177,6 @@ export class LogView {
   readonly #log: HTMLTextAreaElement;
   readonly #t0 = performance.now();
   #lines: string[] = [];
-  /** Hide what was said: the log is copyable, and the microphone now puts private speech in it. */
-  #redact = true;
 
   constructor(log: HTMLTextAreaElement) {
     this.#log = log;
@@ -192,14 +190,9 @@ export class LogView {
     this.#render();
   };
 
-  /** Show or hide the quoted speech, both on screen and in logText. */
-  setRedact(on: boolean): void {
-    this.#redact = on;
-    this.#render();
-  }
-
-  get logText(): string {
-    return `${this.#text()}\n`;
+  /** The log to paste into a report. `redactSpeech` hides what was said, for a public issue. */
+  logText(redactSpeech: boolean): string {
+    return `${this.#text(redactSpeech)}\n`;
   }
 
   clearLog(): void {
@@ -207,15 +200,16 @@ export class LogView {
     this.#render();
   }
 
-  #text(): string {
-    if (!this.#redact) return this.#lines.join('\n');
+  #text(redactSpeech: boolean): string {
+    if (!redactSpeech) return this.#lines.join('\n');
     // A greedy span per line: speech may itself contain a quote, and pairing quotes would then
     // shift and leave part of the utterance visible. Over-redacting a rejected candidate is fine.
-    return this.#lines.map((line) => line.replace(/".*"/, '"…"')).join('\n');
+    // [\s\S], not `.`: speech with a newline would otherwise leave the text after it visible.
+    return this.#lines.map((line) => line.replace(/"[\s\S]*"/, '"…"')).join('\n');
   }
 
   #render(): void {
-    this.#log.value = this.#text();
+    this.#log.value = this.#text(false);
     this.#log.scrollTop = this.#log.scrollHeight;
   }
 }
