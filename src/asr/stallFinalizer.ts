@@ -107,9 +107,16 @@ export class StallFinalizer {
     if (!s || !text.trim()) return null;
     const stalled = s.stalled;
     const rest = stalled === null ? null : after(lang, stalled.text, text);
+    s.text = '';
+    // The interim joins every open result, so Chrome may close only the first of the stalled run:
+    // a mere repeat, and the rest of the run is still to come in the next results.
+    const unclosed = stalled === null || rest !== null ? null : after(lang, text, stalled.text);
+    if (stalled && unclosed) {
+      s.stalled = { text: unclosed, discarded: stalled.discarded };
+      return null;
+    }
     // The recognizer has closed this result: what follows is a new one.
     s.stalled = null;
-    s.text = '';
     // Neither a mere repeat nor what is dropped here is new speech of this language: counted as
     // heard, it would hold up the other language's reply, and then drop it as a stuck start.
     if (rest === '') return null;
@@ -196,7 +203,21 @@ export class StallFinalizer {
 
   #discard(lang: Lang, s: State): void {
     this.#onDiscard(lang, s.text, 'stuck start');
-    s.stalled = { text: s.text, discarded: true };
+    this.#settle(lang, s, true);
+  }
+
+  /**
+   * Adds the interim to the stalled start rather than replacing it: the recognizer repeats every
+   * piece settled so far, and cut only by the last piece, a later interim repeating all of them
+   * was finalized whole (会議ログ).
+   *
+   * Discarded only when every piece was: after a finalized piece, what follows a discarded one is
+   * still this language's speech, and dropping it as the other language's would lose it.
+   */
+  #settle(lang: Lang, s: State, discarded: boolean): void {
+    const prev = s.stalled;
+    const text = !prev ? s.text : lang === 'en' ? `${prev.text} ${s.text}` : prev.text + s.text;
+    s.stalled = { text, discarded: discarded && (prev?.discarded ?? true) };
     s.text = '';
   }
 
@@ -209,8 +230,7 @@ export class StallFinalizer {
       at: s.changedAt,
       synthetic: true,
     };
-    s.stalled = { text: s.text, discarded: false };
-    s.text = '';
+    this.#settle(lang, s, false);
     return final;
   }
 
