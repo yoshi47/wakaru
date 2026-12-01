@@ -37,7 +37,7 @@ const GROWING: { lang: Lang; pieces: string[]; translation: string } = {
 };
 
 const ok = (detail = ''): Check => ({ status: 'ok', detail });
-const READY: Readiness = { langs: ok('日本語 · 英語'), detector: ok(), engine: ok('準備できています') };
+const READY: Readiness = { langs: ok('日本語 · 英語'), detector: ok(), engine: ok() };
 
 const SCENES: Record<State, [string, Readiness, boolean?, boolean?]> = {
   idle: ['', { langs: { status: 'pending', detail: '' }, detector: { status: 'pending', detail: '' }, engine: { status: 'pending', detail: 'PLaMo' } }, true, true],

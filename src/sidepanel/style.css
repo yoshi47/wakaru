@@ -70,6 +70,16 @@
   display: none !important;
 }
 
+/* Read and focusable, but takes no space: a line that came and went would make the sheet jump. */
+.visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 html,
 body {
   height: 100%;
