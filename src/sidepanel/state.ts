@@ -2,9 +2,9 @@
  * The panel's states. There is no prepare button in the steady state: the panel prepares by
  * itself when nothing needs downloading. When PLaMo's model is missing, the download stands in
  * for 開始 (isFirstRun), so that 開始 does not start a 573MB download. 開始 still downloads the
- * language packs and Chrome's translator (their APIs need the click). `starting` (capturing the
- * tab and starting the recognizers) has 閉じる only, so that a second click cannot capture the
- * tab twice.
+ * language packs and Chrome's translator (their APIs need the click). `preparing`, `starting` and
+ * `stopping` enable nothing, so that a second click cannot start the work twice. The panel itself
+ * is closed with the browser's own × in the side panel header.
  */
 import type { Availability } from '../types/web-ai';
 
@@ -29,7 +29,7 @@ export type Event =
   /** From any state: the recognizer stopped for good, for example. */
   | 'fail';
 
-export type Control = 'start' | 'stop' | 'engine' | 'clear' | 'export' | 'close';
+export type Control = 'start' | 'stop' | 'engine' | 'clear' | 'export';
 
 const TRANSITIONS: Record<State, Partial<Record<Event, State>>> = {
   idle: { prepare: 'preparing', start: 'preparing', engineChanged: 'idle' },
@@ -49,13 +49,13 @@ export function next(state: State, event: Event): State | null {
 
 /** The controls each state enables. */
 export const CONTROLS: Record<State, readonly Control[]> = {
-  idle: ['start', 'engine', 'clear', 'export', 'close'],
-  preparing: ['close'],
-  ready: ['start', 'engine', 'clear', 'export', 'close'],
-  starting: ['close'],
-  running: ['stop', 'clear', 'close'],
-  stopping: ['close'],
-  error: ['start', 'engine', 'clear', 'export', 'close'],
+  idle: ['start', 'engine', 'clear', 'export'],
+  preparing: [],
+  ready: ['start', 'engine', 'clear', 'export'],
+  starting: [],
+  running: ['stop', 'clear'],
+  stopping: [],
+  error: ['start', 'engine', 'clear', 'export'],
 };
 
 /**
