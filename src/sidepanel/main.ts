@@ -65,7 +65,6 @@ const buttons: Record<Exclude<Control, 'engine'>, HTMLButtonElement> = {
   stop: byId('stop'),
   clear: byId('clear'),
   export: byId('export'),
-  close: byId('close'),
 };
 /** Shown (and only enabled) in their state; the others are icon buttons, disabled instead. */
 const ACTIONS = new Set<Control>(['start', 'stop']);
@@ -861,10 +860,6 @@ buttons.export.addEventListener('click', () => {
   log(`exported ${transcript.size} paragraphs`);
   message = `文字起こしを書き出しました（${transcript.size}段落）`;
   render();
-});
-
-buttons.close.addEventListener('click', () => {
-  if (windowId !== undefined) void chrome.sidePanel.close({ windowId });
 });
 
 /**
