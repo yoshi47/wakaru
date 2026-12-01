@@ -148,6 +148,8 @@ const log = logView.log;
 
 let settings: Settings = await loadSettings();
 let state: State = 'idle';
+/** autoPrepare() is checking or preparing, with no click behind it: the sheet shows no step of it. */
+let autoPreparing = false;
 let message = '';
 /** PLaMo's model is not in OPFS: the download stands in for 開始 (see isFirstRun). */
 let modelMissing = false;
@@ -267,6 +269,9 @@ function render(): void {
   langField.disabled = settingsLocked;
   micEl.disabled = settingsLocked;
   settingsNote.hidden = !settingsLocked;
+  // A preparation of autoPrepare takes a moment only: the note stays for screen readers and the focus,
+  // without a line that comes and goes. A download keeps it visible: it takes minutes.
+  settingsNote.classList.toggle('visually-hidden', state === 'preparing' && autoPreparing);
   // The permission page is not a setting: it stays available to fix a mic that failed mid-run.
   micEl.setAttribute('aria-describedby', settingsLocked ? 'mic-hint settings-note' : 'mic-hint');
   // A hidden element referenced by aria-describedby is still read: only while it is shown.
@@ -350,7 +355,9 @@ function render(): void {
       : first
         ? message || FIRST_RUN_LABEL
         : (HERO_TEXT[state] ?? (text || READY_MESSAGE));
-  engineStatus.textContent = engineStatusText();
+  const status = engineStatusText();
+  engineStatus.textContent = status;
+  engineStatus.hidden = !status;
   const name = target ? target.title || '対象のタブ' : '';
   titleEl.textContent = !target
     ? '対象のタブなし'
@@ -362,16 +369,18 @@ function render(): void {
   titleEl.title = titleEl.textContent;
 }
 
-/** The line under the engine choice. */
+/**
+ * The line under the engine choice, or '' for none. autoPrepare goes through pending and
+ * working in a moment: a line for each would flicker.
+ */
 function engineStatusText(): string {
   const { status, detail } = readiness.engine;
   // The detail, not a fixed line: the open sheet covers the hero that shows it too.
-  if (status === 'working') return detail || '準備しています';
+  if (status === 'working') return autoPreparing ? '' : detail || '準備しています';
   if (status === 'error') return `準備できませんでした: ${detail}`;
   if (status === 'pending') {
-    return backend instanceof PlamoBackend && modelMissing
-      ? `モデル（${MODEL_MB}MB）のダウンロードが必要です`
-      : '「開始」を押すと準備します';
+    if (backend instanceof PlamoBackend && modelMissing) return `モデル（${MODEL_MB}MB）のダウンロードが必要です`;
+    return autoPreparing ? '' : '「開始」を押すと準備します';
   }
   return detail;
 }
@@ -385,8 +394,8 @@ function engineReadiness(b: TranslatorBackend, p?: PrepareProgress): Check {
   if (p?.phase === 'load') return { status: 'working', detail: `${label} を読み込み中` };
   if (b instanceof PlamoBackend && b.reloading) return { status: 'working', detail: 'PLaMo を読み込み直しています' };
   if (!b.ready) return { status: 'pending', detail: label };
-  if (!(b instanceof PlamoBackend)) return { status: 'ok', detail: '準備できています' };
-  return { status: 'ok', detail: b.device?.startsWith('WebGPU') ? '準備できています' : 'CPU で動いています（遅め）' };
+  if (!(b instanceof PlamoBackend)) return { status: 'ok', detail: '' };
+  return { status: 'ok', detail: b.device?.startsWith('WebGPU') ? '' : 'CPU で動いています（遅め）' };
 }
 
 /** Each step reports into the readiness line `key`, and rejects with its label. */
@@ -509,6 +518,19 @@ async function checkChrome(): Promise<void> {
 /** Prepares in the background when nothing needs downloading: 開始 then starts at once. */
 async function autoPrepare(): Promise<void> {
   const token = ++autoToken;
+  autoPreparing = true;
+  try {
+    await prepareQuietly(token);
+  } finally {
+    // A click or a language change took over (and cleared it): the sheet is theirs now.
+    if (token === autoToken) {
+      autoPreparing = false;
+      render();
+    }
+  }
+}
+
+async function prepareQuietly(token: number): Promise<void> {
   const b = backend;
   if (b instanceof PlamoBackend) {
     const file = await modelFile();
@@ -538,6 +560,7 @@ async function autoPrepare(): Promise<void> {
 function onPrimaryClick(): void {
   if (demo) return;
   autoToken++;
+  autoPreparing = false;
   if (isFirstRun(state, backend.id, modelMissing)) {
     // The model is not here yet. This click is the gesture that also lets the language packs
     // install; 開始 comes after, so that pressing it does not download the 573MB model.
@@ -574,6 +597,7 @@ function onPrimaryClick(): void {
 function onChromeClick(): void {
   if (demo) return;
   autoToken++;
+  autoPreparing = false;
   if (!isFirstRun(state, backend.id, modelMissing)) return;
   if (!switchEngine('chrome')) return;
   if (dispatch('prepare', '準備しています')) void prepareAll();
@@ -902,7 +926,13 @@ function switchEngine(engine: Settings['engine']): boolean {
 engineField.addEventListener('change', () => {
   const engine = engineInputs.find((i) => i.checked)?.value as Settings['engine'] | undefined;
   if (!engine || engine === backend.id) return;
-  if (!switchEngine(engine)) return;
+  // Before switchEngine's render: its pending step is the first one the sheet would show.
+  autoPreparing = !demo;
+  if (!switchEngine(engine)) {
+    autoPreparing = false;
+    render();
+    return;
+  }
   if (!demo) void autoPrepare();
 });
 
@@ -912,6 +942,7 @@ function applyLangMode(langMode: LangMode | undefined): void {
   if (!langMode || langMode === settings.langMode) return;
   if (!CONTROLS[state].includes('engine')) return;
   autoToken++;
+  autoPreparing = false;
   settings = { ...settings, langMode };
   void saveSettings(settings);
   readiness.langs = { status: 'pending', detail: '' };
