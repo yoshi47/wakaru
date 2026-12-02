@@ -4,7 +4,7 @@ import type { Direction, PrepareProgress, TranslatorBackend } from '../mt/backen
 import { ChromeBackend } from '../mt/chrome';
 import { PlamoBackend } from '../mt/plamo/backend';
 import { loadSettings, saveSettings, type LangMode, type Settings } from '../settings';
-import { loadTarget, onTargetChange, saveTarget, targetAlive, type Target } from '../shared/target';
+import { isSameTarget, loadTarget, onTargetChange, saveTarget, targetAlive, type Target } from '../shared/target';
 import { modelFile } from '../mt/plamo/modelStore';
 import { languageDetectorApi, speechRecognition, translatorApi } from '../types/web-ai';
 import { FIRST_MESSAGE, FIRST_RUN_LABEL, MODEL_MB } from './messages';
@@ -1042,14 +1042,35 @@ byId('clear-log').addEventListener('click', () => logView.clearLog());
 /** Loads this window's target again: after a session, or when the stored one changed. */
 function reloadTarget(): void {
   if (windowId === undefined) return;
-  void loadTarget(windowId).then(acceptTarget);
+  const at = target;
+  void loadTarget(windowId).then(async (t) => {
+    // A newer target was accepted while the read ran: it is the one to keep.
+    if (target !== at) return;
+    if (!t) {
+      acceptTarget(null);
+      return;
+    }
+    // The stored target is still the tab known to be gone (no click replaced it): keep the banner
+    // instead of accepting the stale target again.
+    if (targetGone && isSameTarget(t, target)) return;
+    // A target saved while the session ran can have closed before the session ended.
+    if (!(await targetAlive(t))) {
+      // A newer target may have been accepted while the check ran.
+      if (target === at) markTargetGone(t);
+      return;
+    }
+    // A newer target may have been accepted, or this one closed, while the check ran.
+    if (target !== at || (targetGone && isSameTarget(t, target))) return;
+    acceptTarget(t);
+  });
 }
 
 /** The target tab is gone: 開始 waits until the user picks the current tab or clicks the icon. */
-function markTargetGone(): void {
-  if (!target || targetGone) return;
+function markTargetGone(gone: Target | null = target): void {
+  if (!gone || (targetGone && isSameTarget(target, gone))) return;
+  target = gone;
   targetGone = true;
-  log(`target ${target.tabId} is gone`);
+  log(`target ${gone.tabId} is gone`);
   // The stored target is left as it is: a click on another tab may have replaced it while this
   // session ran, and that newer target is the one to use after the session.
   // An error stays in the banner: it is why the next 開始 may fail again. The title and the
@@ -1075,7 +1096,7 @@ async function retargetToActiveTab(): Promise<void> {
   await saveTarget(next).catch((e: unknown) => log(`target save failed: ${err(e)}`));
   // The tab may have closed while the target was being saved.
   if (!(await targetAlive(next))) {
-    markTargetGone();
+    markTargetGone(next);
     return;
   }
   // The target messages belong to the missing state: the new target replaces them.

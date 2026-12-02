@@ -14,6 +14,11 @@ export async function saveTarget(target: Target): Promise<void> {
   await chrome.storage.session.set({ [targetKey(target.windowId)]: target });
 }
 
+/** Whether both describe the same tab in the same window. */
+export function isSameTarget(a: Target | null, b: Target | null): boolean {
+  return !!a && !!b && a.tabId === b.tabId && a.windowId === b.windowId;
+}
+
 /** Whether the tab is still there, and still in `windowId`. */
 export async function targetAlive(target: Target): Promise<boolean> {
   try {
