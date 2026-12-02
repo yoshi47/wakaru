@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadTarget, onTargetChange, saveTarget, targetAlive, type Target } from '../src/shared/target';
+import { isSameTarget, loadTarget, onTargetChange, saveTarget, targetAlive, type Target } from '../src/shared/target';
 
 type Change = { oldValue?: unknown; newValue?: unknown };
 type Listener = (changes: Record<string, Change>, area: string) => void;
@@ -56,6 +56,15 @@ describe('target storage', () => {
     expect(await loadTarget(10)).toEqual(a);
     expect(await loadTarget(20)).toEqual(b);
     expect(await loadTarget(30)).toBeNull();
+  });
+
+  it('tells the closed target apart from a later one', () => {
+    expect(isSameTarget(target(1, 10), target(1, 10))).toBe(true);
+    expect(isSameTarget(target(1, 10, 'renamed'), target(1, 10))).toBe(true);
+    expect(isSameTarget(target(2, 10), target(1, 10))).toBe(false);
+    expect(isSameTarget(target(1, 20), target(1, 10))).toBe(false);
+    expect(isSameTarget(null, target(1, 10))).toBe(false);
+    expect(isSameTarget(target(1, 10), null)).toBe(false);
   });
 
   it('reports a tab that is gone or moved', async () => {
