@@ -163,7 +163,7 @@ export async function startTabAudio(tabId: number, opts: TabAudioOptions): Promi
       track = dst.stream.getAudioTracks()[0] ?? source;
     }
     if (endedEarly || hasEnded(source)) {
-      throw new Error('キャプチャ対象のタブが終了しました。今のタブを対象にするか、アイコンを押し直してください');
+      throw new Error('キャプチャ対象のタブが終了しました。会議のタブでアイコンを押し直してください');
     }
   } catch (e) {
     await abandon();
@@ -174,7 +174,7 @@ export async function startTabAudio(tabId: number, opts: TabAudioOptions): Promi
   chrome.tabCapture.onStatusChanged.removeListener(earlyStatus);
   if (endedEarly || hasEnded(source)) {
     await abandon();
-    throw new Error('キャプチャ対象のタブが終了しました。今のタブを対象にするか、アイコンを押し直してください');
+    throw new Error('キャプチャ対象のタブが終了しました。会議のタブでアイコンを押し直してください');
   }
 
   // No await between the check above and the listeners below: no end can slip between them.
