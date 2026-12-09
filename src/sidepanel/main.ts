@@ -4,7 +4,7 @@ import type { Direction, PrepareProgress, TranslatorBackend } from '../mt/backen
 import { ChromeBackend } from '../mt/chrome';
 import { PlamoBackend } from '../mt/plamo/backend';
 import { loadSettings, saveSettings, type LangMode, type Settings } from '../settings';
-import { isSameTarget, loadTarget, onTargetChange, saveTarget, targetAlive, type Target } from '../shared/target';
+import { isSameTarget, loadTarget, onTargetChange, targetAlive, type Target } from '../shared/target';
 import { modelFile } from '../mt/plamo/modelStore';
 import { languageDetectorApi, speechRecognition, translatorApi } from '../types/web-ai';
 import { FIRST_MESSAGE, FIRST_RUN_LABEL, MODEL_MB } from './messages';
@@ -119,7 +119,6 @@ window.addEventListener('resize', placeHints);
 /** Which setting the shared note was focused from, to return the focus when it unlocks. */
 let noteFrom: 'engine' | 'lang' | 'mic' | null = null;
 const titleEl = byId('target-title');
-const retargetButton = byId<HTMLButtonElement>('retarget');
 const bannerEl = byId('banner');
 const heroText = byId('hero-text');
 const heroStart = byId<HTMLButtonElement>('start-hero');
@@ -134,8 +133,7 @@ const HERO_TEXT: Partial<Record<State, string>> = {
   error: '',
 };
 const STOPPED_MESSAGE = '停止しました。「開始」でもう一度聞き取ります';
-const TARGET_GONE_MESSAGE =
-  '対象のタブが閉じられました。今のタブを対象にするか、会議のタブでアイコンを押してください';
+const TARGET_GONE_MESSAGE = '対象のタブが閉じられました。会議のタブでアイコンを押してください';
 const NO_TARGET_MESSAGE = '会議のタブでアイコンを押すと、そのタブを対象にします';
 const QUIET: ReadonlySet<State> = new Set(['starting', 'running', 'stopping']);
 const engineStatus = byId('engine-status');
@@ -227,7 +225,7 @@ function render(): void {
   const focusOnHeroMic = heroMicSetup.contains(active);
   document.body.dataset.state = state;
   const enabled = CONTROLS[state];
-  // 開始 without a target would only fail: it waits for one, while the banner offers the current tab.
+  // 開始 without a target would only fail: it waits for an icon click on the meeting tab.
   const needsTarget = targetGone || !target;
   document.body.toggleAttribute('data-target-missing', needsTarget);
   // 開始 gives way to the model download when PLaMo's model is missing: the download is its own
@@ -252,17 +250,8 @@ function render(): void {
   heroStart.hidden = !enabled.includes('start');
   // The first-run download does not capture the tab, so it stays available without a target.
   heroStart.disabled = heroStart.hidden || (!first && needsTarget);
-  retargetButton.hidden =
-    !needsTarget || state === 'starting' || state === 'running' || state === 'stopping';
   busyButton.hidden = !BUSY.has(state);
   busyButton.setAttribute('aria-label', STATE_LABEL[state]);
-  if (focusInActions && !actionsEl.contains(document.activeElement)) {
-    // 開始 disabled by a missing target: the banner's action is what the user needs next.
-    const next = retargetButton.hidden
-      ? actionsEl.querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)')
-      : retargetButton;
-    next?.focus();
-  }
   const settingsLocked = !enabled.includes('engine');
   engineField.disabled = settingsLocked;
   langField.disabled = settingsLocked;
@@ -347,6 +336,14 @@ function render(): void {
         QUIET.has(state) ||
         (state === 'ready' && (message === READY_MESSAGE || message === STOPPED_MESSAGE))));
   bannerEl.toggleAttribute('data-quiet', quiet);
+  // After the banner's text and visibility are set: it is where the focus goes when 開始 is
+  // disabled by a missing target, and the message says what to do next (click the icon).
+  if (focusInActions && !actionsEl.contains(document.activeElement)) {
+    const next =
+      actionsEl.querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)') ??
+      (quiet ? byId('open-settings') : messageEl);
+    next.focus();
+  }
   // While preparing, the step under way (a first download takes minutes) rather than a fixed line.
   heroText.textContent =
     state === 'preparing'
@@ -865,8 +862,6 @@ buttons.clear.addEventListener('click', () => {
   log('cleared');
 });
 
-retargetButton.addEventListener('click', () => void retargetToActiveTab());
-
 buttons.export.addEventListener('click', () => {
   if (transcript.size === 0) return;
   const now = new Date();
@@ -1065,7 +1060,7 @@ function reloadTarget(): void {
   });
 }
 
-/** The target tab is gone: 開始 waits until the user picks the current tab or clicks the icon. */
+/** The target tab is gone: 開始 waits until the user clicks the icon on a tab. */
 function markTargetGone(gone: Target | null = target): void {
   if (!gone || (targetGone && isSameTarget(target, gone))) return;
   target = gone;
@@ -1073,48 +1068,12 @@ function markTargetGone(gone: Target | null = target): void {
   log(`target ${gone.tabId} is gone`);
   // The stored target is left as it is: a click on another tab may have replaced it while this
   // session ran, and that newer target is the one to use after the session.
-  // An error stays in the banner: it is why the next 開始 may fail again. The title and the
-  // banner's button still say that the target is gone.
+  // An error stays in the banner: it is why the next 開始 may fail again. The title still says
+  // that the target is gone.
   if (state !== 'starting' && state !== 'running' && state !== 'stopping' && state !== 'error') {
     message = TARGET_GONE_MESSAGE;
   }
   render();
-}
-
-/** Makes the active tab of this window the target: the tab the user is looking at now. */
-async function retargetToActiveTab(): Promise<void> {
-  if (windowId === undefined) return;
-  if (state === 'starting' || state === 'running' || state === 'stopping') return;
-  const [tab] = await chrome.tabs.query({ active: true, windowId });
-  if (tab?.id === undefined) {
-    log('no active tab to retarget');
-    return;
-  }
-  const next: Target = { tabId: tab.id, title: tab.title ?? '', windowId };
-  target = next;
-  targetGone = false;
-  await saveTarget(next).catch((e: unknown) => log(`target save failed: ${err(e)}`));
-  // The tab may have closed while the target was being saved.
-  if (!(await targetAlive(next))) {
-    markTargetGone(next);
-    return;
-  }
-  // The target messages belong to the missing state: the new target replaces them.
-  if (message === TARGET_GONE_MESSAGE || message === NO_TARGET_MESSAGE) message = '';
-  log(`target ${next.tabId}`);
-  render();
-  focusPrimary();
-}
-
-/** After the retarget button hides: the keyboard user lands on the action it enabled. */
-function focusPrimary(): void {
-  const next =
-    !buttons.start.hidden && !buttons.start.disabled
-      ? buttons.start
-      : !heroStart.hidden && !heroStart.disabled
-        ? heroStart
-        : actionsEl.querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)');
-  next?.focus();
 }
 
 /**

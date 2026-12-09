@@ -787,10 +787,6 @@ body[data-downloading] .stream .hero {
   color: var(--muted);
 }
 
-.banner .link-button {
-  justify-self: start;
-}
-
 body[data-state='error'] .banner {
   background: var(--danger-soft);
 }

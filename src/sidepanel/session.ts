@@ -113,7 +113,7 @@ export class Session {
         opts.events.onMicEnded?.();
       },
       onEnded: () =>
-        void s.stop('キャプチャ対象のタブが終了しました。今のタブを対象にするか、アイコンを押し直してください'),
+        void s.stop('キャプチャ対象のタブが終了しました。会議のタブでアイコンを押し直してください'),
     });
     const langs = LANGS[opts.settings.langMode];
     s.#recognizer = new DualRecognizer(
