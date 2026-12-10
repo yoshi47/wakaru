@@ -116,6 +116,8 @@ const settingsNote = byId('settings-note');
 engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。AI Gateway と PLaMo API は自分の API キーでクラウドのモデルを使い、聞き取った文字を送って翻訳します。`;
 /** A cloud engine's fields in the settings sheet: shown while it is the engine. */
 type CloudSetup = { box: HTMLElement; keyEl: HTMLInputElement; modelEl: HTMLSelectElement };
+/** One panel per engine, in the same place: the current engine's is shown. */
+const enginePanels = [...document.querySelectorAll<HTMLElement>('.engine-panels > [data-engine]')];
 const cloudSetups: Record<CloudEngine, CloudSetup> = {
   gateway: {
     box: byId('gateway-setup'),
@@ -312,15 +314,19 @@ function render(): void {
   engineField.disabled = settingsLocked;
   langField.disabled = settingsLocked;
   micEl.disabled = settingsLocked;
+  for (const panel of enginePanels) panel.toggleAttribute('data-current', panel.dataset.engine === backend.id);
   for (const engine of CLOUD_ENGINES) {
-    const { box, keyEl, modelEl } = cloudSetups[engine];
-    box.hidden = backend.id !== engine;
+    const { keyEl, modelEl } = cloudSetups[engine];
+    // Needed, not invalid: nothing has been checked yet. The hidden line says it to screen readers,
+    // which read the label rather than the placeholder.
+    keyEl.toggleAttribute('data-missing', !apiKeys[engine]);
+    byId(`${engine}-key-missing`).textContent = apiKeys[engine] ? '' : keyMessage(engine);
     // Locked with the engine: a new key or model replaces the backend, which a session is using.
     keyEl.disabled = settingsLocked;
     modelEl.disabled = settingsLocked;
     // engine-status is where a rejected key or model is reported.
     const described = `${engine}-note engine-status${settingsLocked ? ' settings-note' : ''}`;
-    keyEl.setAttribute('aria-describedby', described);
+    keyEl.setAttribute('aria-describedby', `${engine}-key-missing ${described}`);
     modelEl.setAttribute('aria-describedby', described);
   }
   settingsNote.hidden = !settingsLocked;
@@ -351,6 +357,10 @@ function render(): void {
       (isCloud(backend.id) ? cloudSetups[backend.id].keyEl : engineField.querySelector<HTMLInputElement>('input:checked'))?.focus();
     } else (noteFrom === 'lang' ? langField : engineField).querySelector<HTMLInputElement>('input:checked')?.focus();
     noteFrom = null;
+  } else if (focusOnCloud && !cloudSetups[backend.id as CloudEngine]?.box.contains(active)) {
+    // The engine changed under the focus (a fallback): its panel is invisible now, and the focus
+    // would fall to the body.
+    engineField.querySelector<HTMLInputElement>('input:checked')?.focus();
   }
   for (const input of engineInputs) input.checked = input.value === backend.id;
   for (const input of langInputs) input.checked = input.value === settings.langMode;
@@ -421,8 +431,8 @@ function render(): void {
         ? message || FIRST_RUN_LABEL
         : (HERO_TEXT[state] ?? (text || READY_MESSAGE));
   const status = engineStatusText();
+  // Never hidden: its line stays, so that a status coming and going does not move the sheet.
   engineStatus.textContent = status;
-  engineStatus.hidden = !status;
   const name = target ? target.title || '対象のタブ' : '';
   titleEl.textContent = !target
     ? '対象のタブなし'
@@ -445,7 +455,8 @@ function engineStatusText(): string {
   if (status === 'error') return `準備できませんでした: ${detail}`;
   if (status === 'pending') {
     if (backend instanceof PlamoBackend && modelMissing) return `モデル（${MODEL_MB}MB）のダウンロードが必要です`;
-    if (missingKey(backend.id)) return 'API キーを入力してください';
+    // The key field says so itself, in the panel just below.
+    if (missingKey(backend.id)) return '';
     return autoPreparing ? '' : '「開始」を押すと準備します';
   }
   return detail;
