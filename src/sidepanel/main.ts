@@ -2,8 +2,11 @@ import { LangDetector } from '../asr/langDetect';
 import { startTabAudio } from '../audio/tabAudio';
 import type { Direction, PrepareProgress, TranslatorBackend } from '../mt/backend';
 import { ChromeBackend } from '../mt/chrome';
+import { GatewayBackend } from '../mt/gateway';
 import { PlamoBackend } from '../mt/plamo/backend';
-import { loadSettings, saveSettings, type LangMode, type Settings } from '../settings';
+import {
+  DEFAULT_GATEWAY_MODEL,
+  loadGatewayKey, loadSettings, saveGatewayKey, saveSettings, type LangMode, type Settings } from '../settings';
 import { isSameTarget, loadTarget, onTargetChange, targetAlive, type Target } from '../shared/target';
 import { modelFile } from '../mt/plamo/modelStore';
 import { languageDetectorApi, speechRecognition, translatorApi } from '../types/web-ai';
@@ -28,7 +31,12 @@ const directionsFor = (mode: LangMode): readonly Direction[] =>
     : mode === 'ja'
       ? [['ja', 'en']]
       : [['en', 'ja']];
-const ENGINE_LABEL = { plamo: 'PLaMo', chrome: 'Chrome 翻訳' } as const;
+const ENGINE_LABEL: Record<TranslatorBackend['id'], string> = {
+  plamo: 'PLaMo',
+  chrome: 'Chrome 翻訳',
+  gateway: 'AI Gateway',
+};
+const GATEWAY_KEY_MESSAGE = '設定で AI Gateway の API キーを入力してください';
 
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** A synchronous throw (no SpeechRecognition at all, say) as a rejection, so that preparing still settles. */
@@ -92,7 +100,10 @@ const glossaryEl = byId<HTMLTextAreaElement>('glossary');
 const messageEl = byId('message');
 const progressEl = byId<HTMLProgressElement>('progress');
 const settingsNote = byId('settings-note');
-engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。`;
+engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。AI Gateway は自分の API キーでクラウドのモデルを使い、聞き取った文字を送って翻訳します。`;
+const gatewaySetup = byId('gateway-setup');
+const gatewayKeyEl = byId<HTMLInputElement>('gateway-key');
+const gatewayModelEl = byId<HTMLInputElement>('gateway-model');
 /** The sheet head is sticky: the space above a field starts under it, not at the sheet's top. */
 const sheetHead = document.querySelector<HTMLElement>('.sheet-head')!;
 /** Each ? with its hint: the hint opens above, unless the head leaves no room for it there. */
@@ -117,7 +128,7 @@ for (const { button } of hints) {
 document.querySelector('.sheet')?.addEventListener('scroll', placeHints, { passive: true });
 window.addEventListener('resize', placeHints);
 /** Which setting the shared note was focused from, to return the focus when it unlocks. */
-let noteFrom: 'engine' | 'lang' | 'mic' | null = null;
+let noteFrom: 'engine' | 'lang' | 'mic' | 'gateway' | null = null;
 const titleEl = byId('target-title');
 const bannerEl = byId('banner');
 const heroText = byId('hero-text');
@@ -144,6 +155,8 @@ const logView = new LogView(byId<HTMLTextAreaElement>('log'));
 const log = logView.log;
 
 let settings: Settings = await loadSettings();
+/** Kept out of `settings` (see loadGatewayKey); read before the first backend is made. */
+let gatewayKey = await loadGatewayKey();
 let state: State = 'idle';
 /** autoPrepare() is checking or preparing, with no click behind it: the sheet shows no step of it. */
 let autoPreparing = false;
@@ -164,6 +177,9 @@ const readiness: Record<'langs' | 'detector' | 'engine', Check> = {
 };
 const makeBackend = (engine: Settings['engine']): TranslatorBackend => {
   if (engine === 'chrome') return new ChromeBackend();
+  if (engine === 'gateway') {
+    return new GatewayBackend({ apiKey: gatewayKey, model: settings.gatewayModel, glossary: () => settings.glossary });
+  }
   const plamo: PlamoBackend = new PlamoBackend({
     onLog: log,
     // A crash and its reload: the status under the engine choice follows.
@@ -221,6 +237,7 @@ function render(): void {
   const focusInEngine = engineField.contains(active);
   const focusOnLang = langField.contains(active);
   const focusOnMic = active === micEl;
+  const focusOnGateway = gatewaySetup.contains(active);
   const focusOnHeroLang = heroLangField.contains(active);
   const focusOnHeroMic = heroMicSetup.contains(active);
   document.body.dataset.state = state;
@@ -256,6 +273,14 @@ function render(): void {
   engineField.disabled = settingsLocked;
   langField.disabled = settingsLocked;
   micEl.disabled = settingsLocked;
+  gatewaySetup.hidden = backend.id !== 'gateway';
+  // Locked with the engine: a new key or model replaces the backend, which a session is using.
+  gatewayKeyEl.disabled = settingsLocked;
+  gatewayModelEl.disabled = settingsLocked;
+  // engine-status is where a rejected key or model is reported.
+  const gatewayDescribed = `gateway-note engine-status${settingsLocked ? ' settings-note' : ''}`;
+  gatewayKeyEl.setAttribute('aria-describedby', gatewayDescribed);
+  gatewayModelEl.setAttribute('aria-describedby', gatewayDescribed);
   settingsNote.hidden = !settingsLocked;
   // A preparation of autoPrepare takes a moment only: the note stays for screen readers and the focus,
   // without a line that comes and goes. A download keeps it visible: it takes minutes.
@@ -275,11 +300,12 @@ function render(): void {
   if (langDescribed.length) langField.setAttribute('aria-describedby', langDescribed.join(' '));
   else langField.removeAttribute('aria-describedby');
   // The shared note: keep the focus in the sheet when a choice is disabled under it.
-  if ((focusInEngine || focusOnLang || focusOnMic) && settingsLocked) {
-    noteFrom = focusOnMic ? 'mic' : focusOnLang ? 'lang' : 'engine';
+  if ((focusInEngine || focusOnLang || focusOnMic || focusOnGateway) && settingsLocked) {
+    noteFrom = focusOnMic ? 'mic' : focusOnLang ? 'lang' : focusOnGateway ? 'gateway' : 'engine';
     settingsNote.focus();
   } else if (noteFrom && !settingsLocked) {
     if (noteFrom === 'mic') micEl.focus();
+    else if (noteFrom === 'gateway') (gatewaySetup.hidden ? engineField.querySelector<HTMLInputElement>('input:checked') : gatewayKeyEl)?.focus();
     else (noteFrom === 'lang' ? langField : engineField).querySelector<HTMLInputElement>('input:checked')?.focus();
     noteFrom = null;
   }
@@ -376,6 +402,7 @@ function engineStatusText(): string {
   if (status === 'error') return `準備できませんでした: ${detail}`;
   if (status === 'pending') {
     if (backend instanceof PlamoBackend && modelMissing) return `モデル（${MODEL_MB}MB）のダウンロードが必要です`;
+    if (backend instanceof GatewayBackend && !gatewayKey) return 'API キーを入力してください';
     return autoPreparing ? '' : '「開始」を押すと準備します';
   }
   return detail;
@@ -480,7 +507,9 @@ async function preparableWithoutClick(b: TranslatorBackend): Promise<boolean> {
     ...(settings.langMode === 'ja' ? [] : [languageDetectorApi().availability()]),
     ...(b instanceof PlamoBackend
       ? [modelFile().then((f) => (f ? 'available' : 'downloadable'))]
-      : directions.map(([s, t]) => translatorApi().availability({ sourceLanguage: s, targetLanguage: t }))),
+      : b instanceof GatewayBackend
+        ? [gatewayKey ? 'available' : 'unavailable']
+        : directions.map(([s, t]) => translatorApi().availability({ sourceLanguage: s, targetLanguage: t }))),
   ];
   return (await Promise.all(checks)).every((a) => a === 'available');
 }
@@ -546,7 +575,7 @@ async function prepareQuietly(token: number): Promise<void> {
   // The engine may have been switched, or 開始 pressed, while checking.
   if (token !== autoToken || b !== backend || state !== 'idle') return;
   if (!ok) {
-    message = modelMissing ? '' : FIRST_MESSAGE;
+    message = modelMissing ? '' : b instanceof GatewayBackend && !gatewayKey ? GATEWAY_KEY_MESSAGE : FIRST_MESSAGE;
     render();
     return;
   }
@@ -565,6 +594,11 @@ function onPrimaryClick(): void {
   }
   if (!target || targetGone) {
     message = targetGone ? TARGET_GONE_MESSAGE : NO_TARGET_MESSAGE;
+    render();
+    return;
+  }
+  if (backend instanceof GatewayBackend && !gatewayKey) {
+    message = GATEWAY_KEY_MESSAGE;
     render();
     return;
   }
@@ -884,10 +918,11 @@ buttons.export.addEventListener('click', () => {
 /**
  * Switches the engine, disposing the previous one. False when the state does not allow it.
  * The caller decides what comes next: autoPrepare() from the settings sheet, or prepareAll() from
- * the first-run choice (whose click must reach Translator.create()).
+ * the first-run choice (whose click must reach Translator.create()). `remake` replaces the
+ * current engine with a new instance of itself (a new AI Gateway key or model).
  */
-function switchEngine(engine: Settings['engine']): boolean {
-  if (engine === backend.id) return true;
+function switchEngine(engine: Settings['engine'], remake = false): boolean {
+  if (engine === backend.id && !remake) return true;
   const previous = backend;
   const previousMissing = modelMissing;
   backend = makeBackend(engine);
@@ -924,6 +959,61 @@ engineField.addEventListener('change', () => {
     return;
   }
   if (!demo) void autoPrepare();
+});
+
+gatewayKeyEl.value = gatewayKey;
+gatewayModelEl.value = settings.gatewayModel;
+
+/** The AI Gateway fields as they would be saved. */
+const gatewayInput = () => ({
+  key: gatewayKeyEl.value.trim(),
+  model: gatewayModelEl.value.trim() || DEFAULT_GATEWAY_MODEL,
+});
+
+/** A new key or model: saved, and the AI Gateway engine is made again with it and prepared. */
+function applyGateway(): void {
+  const { key, model } = gatewayInput();
+  if (key === gatewayKey && model === settings.gatewayModel) return;
+  if (!CONTROLS[state].includes('engine')) {
+    gatewayKeyEl.value = gatewayKey;
+    gatewayModelEl.value = settings.gatewayModel;
+    render();
+    return;
+  }
+  gatewayKey = key;
+  settings = { ...settings, gatewayModel: model };
+  gatewayModelEl.value = model;
+  void saveGatewayKey(key);
+  void saveSettings(settings);
+  // Never the key itself: the log is meant to be copied into bug reports.
+  log(`gateway model=${model} key=${key ? 'set' : 'none'}`);
+  if (backend.id !== 'gateway') {
+    render();
+    return;
+  }
+  if (message === GATEWAY_KEY_MESSAGE) message = '';
+  autoPreparing = !demo;
+  if (!switchEngine('gateway', true)) {
+    autoPreparing = false;
+    render();
+    return;
+  }
+  if (!demo) void autoPrepare();
+}
+
+// `change` comes on blur and Enter, not on every key: each new value would check the key again.
+gatewayKeyEl.addEventListener('change', applyGateway);
+gatewayModelEl.addEventListener('change', applyGateway);
+// The panel can close with an edit not yet blurred: keep it for the next time it opens.
+window.addEventListener('pagehide', () => {
+  if (!CONTROLS[state].includes('engine')) return;
+  const { key, model } = gatewayInput();
+  if (key !== gatewayKey) void saveGatewayKey(key);
+  // Into `settings` too: the glossary's pagehide saves them after this one.
+  if (model !== settings.gatewayModel) {
+    settings = { ...settings, gatewayModel: model };
+    void saveSettings(settings);
+  }
 });
 
 // The meeting language changes which packs and detector to prepare, not the engine: no dispose. The

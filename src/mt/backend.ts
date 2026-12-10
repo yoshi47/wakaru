@@ -5,7 +5,7 @@ export type PrepareProgress = { phase: 'download' | 'load'; ratio?: number };
 export type Direction = readonly [from: Lang, to: Lang];
 
 export interface TranslatorBackend {
-  readonly id: 'plamo' | 'chrome';
+  readonly id: 'plamo' | 'chrome' | 'gateway';
   /** False before prepare() and after dispose(); for PLaMo also while it reloads after a crash. */
   readonly ready: boolean;
   /** `directions`: what the session will translate; Chrome makes only these (PLaMo ignores it). */
@@ -18,6 +18,8 @@ export interface TranslatorBackend {
    * starts: PLaMo reloaded on the CPU after a crash keeps the session's choice until it stops.
    */
   readonly fast: boolean;
+  /** How long one translation may take before the queue gives up on it; the queue's default if unset. */
+  readonly timeoutMs?: number;
   /** From the clear button. */
   clearContext(): void;
   dispose(): Promise<void>;

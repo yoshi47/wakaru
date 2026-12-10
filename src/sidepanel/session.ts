@@ -52,6 +52,7 @@ export class Session {
   readonly #arbiter: Arbiter;
   readonly #stall: StallFinalizer;
   readonly #queue: TranslationQueue;
+  readonly #timeoutMs: number | undefined;
   readonly #paragrapher: Paragrapher;
   /** Whether pieces are put together into paragraphs: decided once, when the session starts. */
   readonly #merge: boolean;
@@ -100,7 +101,9 @@ export class Session {
         if (!this.#ended) events.onTranslation(o);
       },
       now: () => performance.now(),
+      ...(opts.backend.timeoutMs ? { timeoutMs: opts.backend.timeoutMs } : {}),
     });
+    this.#timeoutMs = opts.backend.timeoutMs;
   }
 
   static async start(opts: SessionOptions): Promise<Session> {
@@ -168,7 +171,9 @@ export class Session {
         this.#handle(await this.#arbiter.flushAll());
         let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([this.#queue.drain(), new Promise((r) => (timeout = setTimeout(r, DRAIN_MS)))]);
+          // At least one translation's timeout: the one running when 停止 was pressed gets its full time.
+          const drainMs = Math.max(DRAIN_MS, this.#timeoutMs ?? 0);
+          await Promise.race([this.#queue.drain(), new Promise((r) => (timeout = setTimeout(r, drainMs)))]);
         } finally {
           clearTimeout(timeout);
         }
