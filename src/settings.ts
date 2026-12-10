@@ -51,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 const LANG_MODES: readonly string[] = ['auto', 'ja', 'en'];
+const MODEL_ID = /^[\w.-]+\/[\w.:-]+$/;
 
 /**
  * Only what the user chooses is kept: the engine and its AI Gateway model, the language mode, the
@@ -66,7 +67,9 @@ export function settingsFrom(saved: Partial<Settings> | undefined): Settings {
   const engine = saved?.engine;
   const langMode = saved?.langMode;
   const glossary = saved?.glossary;
-  const gatewayModel = typeof saved?.gatewayModel === 'string' ? saved.gatewayModel.trim() : '';
+  const savedModel = typeof saved?.gatewayModel === 'string' ? saved.gatewayModel.trim() : '';
+  // provider/model only: the field was free text once, and a URL pasted there broke the request.
+  const gatewayModel = MODEL_ID.test(savedModel) ? savedModel : '';
   return {
     ...DEFAULT_SETTINGS,
     engine: ENGINES.includes(engine ?? '') ? (engine as Engine) : DEFAULT_SETTINGS.engine,

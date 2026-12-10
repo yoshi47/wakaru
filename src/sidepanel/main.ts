@@ -3,6 +3,7 @@ import { startTabAudio } from '../audio/tabAudio';
 import type { Direction, PrepareProgress, TranslatorBackend } from '../mt/backend';
 import { ChromeBackend } from '../mt/chrome';
 import { GatewayBackend } from '../mt/gateway';
+import { fetchChatModels, modelGroups, modelLabel, type GatewayModel } from '../mt/gatewayModels';
 import { PlamoBackend } from '../mt/plamo/backend';
 import {
   DEFAULT_GATEWAY_MODEL,
@@ -103,7 +104,7 @@ const settingsNote = byId('settings-note');
 engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。AI Gateway は自分の API キーでクラウドのモデルを使い、聞き取った文字を送って翻訳します。`;
 const gatewaySetup = byId('gateway-setup');
 const gatewayKeyEl = byId<HTMLInputElement>('gateway-key');
-const gatewayModelEl = byId<HTMLInputElement>('gateway-model');
+const gatewayModelEl = byId<HTMLSelectElement>('gateway-model');
 /** The sheet head is sticky: the space above a field starts under it, not at the sheet's top. */
 const sheetHead = document.querySelector<HTMLElement>('.sheet-head')!;
 /** Each ? with its hint: the hint opens above, unless the head leaves no room for it there. */
@@ -962,12 +963,39 @@ engineField.addEventListener('change', () => {
 });
 
 gatewayKeyEl.value = gatewayKey;
-gatewayModelEl.value = settings.gatewayModel;
+
+/** Fills the model select from `all` (the catalog, or none yet), keeping the model in use selected. */
+function fillGatewayModels(all: readonly GatewayModel[]): void {
+  gatewayModelEl.replaceChildren(
+    ...modelGroups(all, settings.gatewayModel).map((g) => {
+      const group = document.createElement('optgroup');
+      group.label = g.label;
+      group.append(...g.models.map((m) => new Option(modelLabel(m), m.id)));
+      return group;
+    }),
+  );
+  gatewayModelEl.value = settings.gatewayModel;
+}
+fillGatewayModels([]);
+// The catalog is public: fetched once per panel, also before a key is entered.
+if (!demo) {
+  void fetchChatModels().then(
+    (all) => {
+      // An open select would close under the user: the full list waits until it is left.
+      if (document.activeElement === gatewayModelEl) {
+        gatewayModelEl.addEventListener('blur', () => fillGatewayModels(all), { once: true });
+      } else {
+        fillGatewayModels(all);
+      }
+    },
+    (e: unknown) => log(`gateway model list: ${err(e)}`),
+  );
+}
 
 /** The AI Gateway fields as they would be saved. */
 const gatewayInput = () => ({
   key: gatewayKeyEl.value.trim(),
-  model: gatewayModelEl.value.trim() || DEFAULT_GATEWAY_MODEL,
+  model: gatewayModelEl.value || DEFAULT_GATEWAY_MODEL,
 });
 
 /** A new key or model: saved, and the AI Gateway engine is made again with it and prepared. */
@@ -1001,19 +1029,15 @@ function applyGateway(): void {
   if (!demo) void autoPrepare();
 }
 
-// `change` comes on blur and Enter, not on every key: each new value would check the key again.
+// The key's `change` comes on blur and Enter, not on every key: each new value would check it again.
 gatewayKeyEl.addEventListener('change', applyGateway);
 gatewayModelEl.addEventListener('change', applyGateway);
-// The panel can close with an edit not yet blurred: keep it for the next time it opens.
+// The panel can close with a key not yet blurred: keep it for the next time it opens. (The
+// select's change comes at once.)
 window.addEventListener('pagehide', () => {
   if (!CONTROLS[state].includes('engine')) return;
-  const { key, model } = gatewayInput();
+  const { key } = gatewayInput();
   if (key !== gatewayKey) void saveGatewayKey(key);
-  // Into `settings` too: the glossary's pagehide saves them after this one.
-  if (model !== settings.gatewayModel) {
-    settings = { ...settings, gatewayModel: model };
-    void saveSettings(settings);
-  }
 });
 
 // The meeting language changes which packs and detector to prepare, not the engine: no dispose. The

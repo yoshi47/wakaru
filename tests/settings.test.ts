@@ -76,5 +76,9 @@ describe('settingsFrom', () => {
     expect(settingsFrom(undefined).gatewayModel).toBe(DEFAULT_SETTINGS.gatewayModel);
     expect(settingsFrom({ gatewayModel: '  ' }).gatewayModel).toBe(DEFAULT_SETTINGS.gatewayModel);
     expect(settingsFrom({ gatewayModel: 3 as unknown as string }).gatewayModel).toBe(DEFAULT_SETTINGS.gatewayModel);
+    expect(settingsFrom({ gatewayModel: 'openrouter/x-1.5:free' }).gatewayModel).toBe('openrouter/x-1.5:free');
+    expect(settingsFrom({ gatewayModel: 'https://github.com/org/repo/pull/1' }).gatewayModel).toBe(
+      DEFAULT_SETTINGS.gatewayModel,
+    );
   });
 });

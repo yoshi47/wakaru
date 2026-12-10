@@ -1066,7 +1066,8 @@ body[data-target-missing] .target-title {
   color: var(--muted);
 }
 
-.text-field input {
+.text-field input,
+.text-field select {
   inline-size: 100%;
   padding: 6px var(--space-2);
   border: var(--border);
@@ -1076,7 +1077,12 @@ body[data-target-missing] .target-title {
   font: var(--text-xs) / 1.5 var(--font-mono);
 }
 
-.text-field input:disabled {
+.text-field select {
+  font-family: inherit;
+}
+
+.text-field input:disabled,
+.text-field select:disabled {
   opacity: 0.6;
 }
 
