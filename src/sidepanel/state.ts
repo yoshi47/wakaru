@@ -6,6 +6,7 @@
  * `stopping` enable nothing, so that a second click cannot start the work twice. The panel itself
  * is closed with the browser's own × in the side panel header.
  */
+import type { TranslatorBackend } from '../mt/backend';
 import type { Availability } from '../types/web-ai';
 
 export type State = 'idle' | 'preparing' | 'ready' | 'starting' | 'running' | 'stopping' | 'error';
@@ -62,7 +63,7 @@ export const CONTROLS: Record<State, readonly Control[]> = {
  * Whether the primary action is PLaMo's model download rather than 開始: idle, PLaMo selected,
  * and the model not in OPFS. Also after an eviction, not just the first run.
  */
-export function isFirstRun(state: State, engine: 'plamo' | 'chrome', modelMissing: boolean): boolean {
+export function isFirstRun(state: State, engine: TranslatorBackend['id'], modelMissing: boolean): boolean {
   return state === 'idle' && engine === 'plamo' && modelMissing;
 }
 

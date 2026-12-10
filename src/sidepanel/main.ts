@@ -2,8 +2,22 @@ import { LangDetector } from '../asr/langDetect';
 import { startTabAudio } from '../audio/tabAudio';
 import type { Direction, PrepareProgress, TranslatorBackend } from '../mt/backend';
 import { ChromeBackend } from '../mt/chrome';
+import { GatewayBackend } from '../mt/gateway';
+import { fetchChatModels, modelGroups, modelLabel, type GatewayModel } from '../mt/gatewayModels';
 import { PlamoBackend } from '../mt/plamo/backend';
-import { loadSettings, saveSettings, type LangMode, type Settings } from '../settings';
+import { PlamoApiBackend } from '../mt/plamoApi';
+import {
+  DEFAULT_SETTINGS,
+  isPlamoApiModel,
+  PLAMO_API_MODELS,
+  loadApiKey,
+  loadSettings,
+  saveApiKey,
+  saveSettings,
+  type CloudEngine,
+  type LangMode,
+  type Settings,
+} from '../settings';
 import { isSameTarget, loadTarget, onTargetChange, targetAlive, type Target } from '../shared/target';
 import { modelFile } from '../mt/plamo/modelStore';
 import { languageDetectorApi, speechRecognition, translatorApi } from '../types/web-ai';
@@ -28,7 +42,14 @@ const directionsFor = (mode: LangMode): readonly Direction[] =>
     : mode === 'ja'
       ? [['ja', 'en']]
       : [['en', 'ja']];
-const ENGINE_LABEL = { plamo: 'PLaMo', chrome: 'Chrome 翻訳' } as const;
+const ENGINE_LABEL: Record<TranslatorBackend['id'], string> = {
+  plamo: 'PLaMo',
+  chrome: 'Chrome 翻訳',
+  gateway: 'AI Gateway',
+  'plamo-api': 'PLaMo API',
+};
+const isCloud = (id: TranslatorBackend['id']): id is CloudEngine => id === 'gateway' || id === 'plamo-api';
+const keyMessage = (engine: CloudEngine) => `設定で ${ENGINE_LABEL[engine]} の API キーを入力してください`;
 
 const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** A synchronous throw (no SpeechRecognition at all, say) as a rejection, so that preparing still settles. */
@@ -92,7 +113,30 @@ const glossaryEl = byId<HTMLTextAreaElement>('glossary');
 const messageEl = byId('message');
 const progressEl = byId<HTMLProgressElement>('progress');
 const settingsNote = byId('settings-note');
-engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。`;
+engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。AI Gateway と PLaMo API は自分の API キーでクラウドのモデルを使い、聞き取った文字を送って翻訳します。`;
+/** A cloud engine's fields in the settings sheet: shown while it is the engine. */
+type CloudSetup = { box: HTMLElement; keyEl: HTMLInputElement; modelEl: HTMLSelectElement };
+/** One panel per engine, in the same place: the current engine's is shown. */
+const enginePanels = [...document.querySelectorAll<HTMLElement>('.engine-panels > [data-engine]')];
+const cloudSetups: Record<CloudEngine, CloudSetup> = {
+  gateway: {
+    box: byId('gateway-setup'),
+    keyEl: byId<HTMLInputElement>('gateway-key'),
+    modelEl: byId<HTMLSelectElement>('gateway-model'),
+  },
+  'plamo-api': {
+    box: byId('plamo-api-setup'),
+    keyEl: byId<HTMLInputElement>('plamo-api-key'),
+    modelEl: byId<HTMLSelectElement>('plamo-api-model'),
+  },
+};
+const CLOUD_ENGINES = Object.keys(cloudSetups) as CloudEngine[];
+const gatewayModelEl = cloudSetups.gateway.modelEl;
+/** Where each cloud engine's model lives in the settings. */
+const MODEL_FIELD = { gateway: 'gatewayModel', 'plamo-api': 'plamoApiModel' } as const satisfies Record<
+  CloudEngine,
+  keyof Settings
+>;
 /** The sheet head is sticky: the space above a field starts under it, not at the sheet's top. */
 const sheetHead = document.querySelector<HTMLElement>('.sheet-head')!;
 /** Each ? with its hint: the hint opens above, unless the head leaves no room for it there. */
@@ -117,7 +161,7 @@ for (const { button } of hints) {
 document.querySelector('.sheet')?.addEventListener('scroll', placeHints, { passive: true });
 window.addEventListener('resize', placeHints);
 /** Which setting the shared note was focused from, to return the focus when it unlocks. */
-let noteFrom: 'engine' | 'lang' | 'mic' | null = null;
+let noteFrom: 'engine' | 'lang' | 'mic' | 'cloud' | null = null;
 const titleEl = byId('target-title');
 const bannerEl = byId('banner');
 const heroText = byId('hero-text');
@@ -144,6 +188,13 @@ const logView = new LogView(byId<HTMLTextAreaElement>('log'));
 const log = logView.log;
 
 let settings: Settings = await loadSettings();
+/** Kept out of `settings` (see loadApiKey); read before the first backend is made. */
+const apiKeys: Record<CloudEngine, string> = {
+  gateway: await loadApiKey('gateway'),
+  'plamo-api': await loadApiKey('plamo-api'),
+};
+/** The current engine is a cloud one with no key yet: nothing to prepare until one is entered. */
+const missingKey = (id: TranslatorBackend['id']): id is CloudEngine => isCloud(id) && !apiKeys[id];
 let state: State = 'idle';
 /** autoPrepare() is checking or preparing, with no click behind it: the sheet shows no step of it. */
 let autoPreparing = false;
@@ -164,6 +215,12 @@ const readiness: Record<'langs' | 'detector' | 'engine', Check> = {
 };
 const makeBackend = (engine: Settings['engine']): TranslatorBackend => {
   if (engine === 'chrome') return new ChromeBackend();
+  if (engine === 'gateway') {
+    return new GatewayBackend({ apiKey: apiKeys.gateway, model: settings.gatewayModel, glossary: () => settings.glossary });
+  }
+  if (engine === 'plamo-api') {
+    return new PlamoApiBackend({ apiKey: apiKeys['plamo-api'], model: settings.plamoApiModel, glossary: () => settings.glossary });
+  }
   const plamo: PlamoBackend = new PlamoBackend({
     onLog: log,
     // A crash and its reload: the status under the engine choice follows.
@@ -221,6 +278,7 @@ function render(): void {
   const focusInEngine = engineField.contains(active);
   const focusOnLang = langField.contains(active);
   const focusOnMic = active === micEl;
+  const focusOnCloud = CLOUD_ENGINES.some((e) => cloudSetups[e].box.contains(active));
   const focusOnHeroLang = heroLangField.contains(active);
   const focusOnHeroMic = heroMicSetup.contains(active);
   document.body.dataset.state = state;
@@ -256,6 +314,21 @@ function render(): void {
   engineField.disabled = settingsLocked;
   langField.disabled = settingsLocked;
   micEl.disabled = settingsLocked;
+  for (const panel of enginePanels) panel.toggleAttribute('data-current', panel.dataset.engine === backend.id);
+  for (const engine of CLOUD_ENGINES) {
+    const { keyEl, modelEl } = cloudSetups[engine];
+    // Needed, not invalid: nothing has been checked yet. The hidden line says it to screen readers,
+    // which read the label rather than the placeholder.
+    keyEl.toggleAttribute('data-missing', !apiKeys[engine]);
+    byId(`${engine}-key-missing`).textContent = apiKeys[engine] ? '' : keyMessage(engine);
+    // Locked with the engine: a new key or model replaces the backend, which a session is using.
+    keyEl.disabled = settingsLocked;
+    modelEl.disabled = settingsLocked;
+    // engine-status is where a rejected key or model is reported.
+    const described = `${engine}-note engine-status${settingsLocked ? ' settings-note' : ''}`;
+    keyEl.setAttribute('aria-describedby', `${engine}-key-missing ${described}`);
+    modelEl.setAttribute('aria-describedby', described);
+  }
   settingsNote.hidden = !settingsLocked;
   // A preparation of autoPrepare takes a moment only: the note stays for screen readers and the focus,
   // without a line that comes and goes. A download keeps it visible: it takes minutes.
@@ -275,13 +348,19 @@ function render(): void {
   if (langDescribed.length) langField.setAttribute('aria-describedby', langDescribed.join(' '));
   else langField.removeAttribute('aria-describedby');
   // The shared note: keep the focus in the sheet when a choice is disabled under it.
-  if ((focusInEngine || focusOnLang || focusOnMic) && settingsLocked) {
-    noteFrom = focusOnMic ? 'mic' : focusOnLang ? 'lang' : 'engine';
+  if ((focusInEngine || focusOnLang || focusOnMic || focusOnCloud) && settingsLocked) {
+    noteFrom = focusOnMic ? 'mic' : focusOnLang ? 'lang' : focusOnCloud ? 'cloud' : 'engine';
     settingsNote.focus();
   } else if (noteFrom && !settingsLocked) {
     if (noteFrom === 'mic') micEl.focus();
-    else (noteFrom === 'lang' ? langField : engineField).querySelector<HTMLInputElement>('input:checked')?.focus();
+    else if (noteFrom === 'cloud') {
+      (isCloud(backend.id) ? cloudSetups[backend.id].keyEl : engineField.querySelector<HTMLInputElement>('input:checked'))?.focus();
+    } else (noteFrom === 'lang' ? langField : engineField).querySelector<HTMLInputElement>('input:checked')?.focus();
     noteFrom = null;
+  } else if (focusOnCloud && !cloudSetups[backend.id as CloudEngine]?.box.contains(active)) {
+    // The engine changed under the focus (a fallback): its panel is invisible now, and the focus
+    // would fall to the body.
+    engineField.querySelector<HTMLInputElement>('input:checked')?.focus();
   }
   for (const input of engineInputs) input.checked = input.value === backend.id;
   for (const input of langInputs) input.checked = input.value === settings.langMode;
@@ -352,8 +431,8 @@ function render(): void {
         ? message || FIRST_RUN_LABEL
         : (HERO_TEXT[state] ?? (text || READY_MESSAGE));
   const status = engineStatusText();
+  // Never hidden: its line stays, so that a status coming and going does not move the sheet.
   engineStatus.textContent = status;
-  engineStatus.hidden = !status;
   const name = target ? target.title || '対象のタブ' : '';
   titleEl.textContent = !target
     ? '対象のタブなし'
@@ -376,6 +455,8 @@ function engineStatusText(): string {
   if (status === 'error') return `準備できませんでした: ${detail}`;
   if (status === 'pending') {
     if (backend instanceof PlamoBackend && modelMissing) return `モデル（${MODEL_MB}MB）のダウンロードが必要です`;
+    // The key field says so itself, in the panel just below.
+    if (missingKey(backend.id)) return '';
     return autoPreparing ? '' : '「開始」を押すと準備します';
   }
   return detail;
@@ -480,7 +561,9 @@ async function preparableWithoutClick(b: TranslatorBackend): Promise<boolean> {
     ...(settings.langMode === 'ja' ? [] : [languageDetectorApi().availability()]),
     ...(b instanceof PlamoBackend
       ? [modelFile().then((f) => (f ? 'available' : 'downloadable'))]
-      : directions.map(([s, t]) => translatorApi().availability({ sourceLanguage: s, targetLanguage: t }))),
+      : isCloud(b.id)
+        ? [missingKey(b.id) ? 'unavailable' : 'available']
+        : directions.map(([s, t]) => translatorApi().availability({ sourceLanguage: s, targetLanguage: t }))),
   ];
   return (await Promise.all(checks)).every((a) => a === 'available');
 }
@@ -546,7 +629,8 @@ async function prepareQuietly(token: number): Promise<void> {
   // The engine may have been switched, or 開始 pressed, while checking.
   if (token !== autoToken || b !== backend || state !== 'idle') return;
   if (!ok) {
-    message = modelMissing ? '' : FIRST_MESSAGE;
+    const id = b.id;
+    message = modelMissing ? '' : missingKey(id) ? keyMessage(id) : FIRST_MESSAGE;
     render();
     return;
   }
@@ -565,6 +649,12 @@ function onPrimaryClick(): void {
   }
   if (!target || targetGone) {
     message = targetGone ? TARGET_GONE_MESSAGE : NO_TARGET_MESSAGE;
+    render();
+    return;
+  }
+  const id = backend.id;
+  if (missingKey(id)) {
+    message = keyMessage(id);
     render();
     return;
   }
@@ -884,10 +974,11 @@ buttons.export.addEventListener('click', () => {
 /**
  * Switches the engine, disposing the previous one. False when the state does not allow it.
  * The caller decides what comes next: autoPrepare() from the settings sheet, or prepareAll() from
- * the first-run choice (whose click must reach Translator.create()).
+ * the first-run choice (whose click must reach Translator.create()). `remake` replaces the
+ * current engine with a new instance of itself (a new AI Gateway key or model).
  */
-function switchEngine(engine: Settings['engine']): boolean {
-  if (engine === backend.id) return true;
+function switchEngine(engine: Settings['engine'], remake = false): boolean {
+  if (engine === backend.id && !remake) return true;
   const previous = backend;
   const previousMissing = modelMissing;
   backend = makeBackend(engine);
@@ -924,6 +1015,95 @@ engineField.addEventListener('change', () => {
     return;
   }
   if (!demo) void autoPrepare();
+});
+
+/** Fills the model select from `all` (the catalog, or none yet), keeping the model in use selected. */
+function fillGatewayModels(all: readonly GatewayModel[]): void {
+  gatewayModelEl.replaceChildren(
+    ...modelGroups(all, settings.gatewayModel).map((g) => {
+      const group = document.createElement('optgroup');
+      group.label = g.label;
+      group.append(...g.models.map((m) => new Option(modelLabel(m), m.id)));
+      return group;
+    }),
+  );
+  gatewayModelEl.value = settings.gatewayModel;
+}
+fillGatewayModels([]);
+// The catalog is public: fetched once per panel, also before a key is entered.
+if (!demo) {
+  void fetchChatModels().then(
+    (all) => {
+      // An open select would close under the user: the full list waits until it is left.
+      if (document.activeElement === gatewayModelEl) {
+        gatewayModelEl.addEventListener('blur', () => fillGatewayModels(all), { once: true });
+      } else {
+        fillGatewayModels(all);
+      }
+    },
+    (e: unknown) => log(`gateway model list: ${err(e)}`),
+  );
+}
+
+cloudSetups['plamo-api'].modelEl.replaceChildren(...PLAMO_API_MODELS.map((m) => new Option(m.label, m.id)));
+for (const engine of CLOUD_ENGINES) {
+  cloudSetups[engine].keyEl.value = apiKeys[engine];
+  cloudSetups[engine].modelEl.value = settings[MODEL_FIELD[engine]];
+}
+
+/** A cloud engine's fields as they would be saved. */
+const cloudInput = (engine: CloudEngine) => ({
+  key: cloudSetups[engine].keyEl.value.trim(),
+  model: cloudSetups[engine].modelEl.value || DEFAULT_SETTINGS[MODEL_FIELD[engine]],
+});
+
+/** A new key or model: saved, and the engine is made again with it and prepared. */
+function applyCloud(engine: CloudEngine): void {
+  const { keyEl, modelEl } = cloudSetups[engine];
+  const field = MODEL_FIELD[engine];
+  const { key, model } = cloudInput(engine);
+  if (key === apiKeys[engine] && model === settings[field]) return;
+  if (!CONTROLS[state].includes('engine')) {
+    keyEl.value = apiKeys[engine];
+    modelEl.value = settings[field];
+    render();
+    return;
+  }
+  apiKeys[engine] = key;
+  if (engine === 'gateway') settings = { ...settings, gatewayModel: model };
+  else if (isPlamoApiModel(model)) settings = { ...settings, plamoApiModel: model };
+  modelEl.value = model;
+  void saveApiKey(engine, key);
+  void saveSettings(settings);
+  // Never the key itself: the log is meant to be copied into bug reports.
+  log(`${engine} model=${model} key=${key ? 'set' : 'none'}`);
+  if (backend.id !== engine) {
+    render();
+    return;
+  }
+  if (message === keyMessage(engine)) message = '';
+  autoPreparing = !demo;
+  if (!switchEngine(engine, true)) {
+    autoPreparing = false;
+    render();
+    return;
+  }
+  if (!demo) void autoPrepare();
+}
+
+for (const engine of CLOUD_ENGINES) {
+  // The key's `change` comes on blur and Enter, not on every key: each new value would check it again.
+  cloudSetups[engine].keyEl.addEventListener('change', () => applyCloud(engine));
+  cloudSetups[engine].modelEl.addEventListener('change', () => applyCloud(engine));
+}
+// The panel can close with a key not yet blurred: keep it for the next time it opens. (A
+// select's change comes at once.)
+window.addEventListener('pagehide', () => {
+  if (!CONTROLS[state].includes('engine')) return;
+  for (const engine of CLOUD_ENGINES) {
+    const { key } = cloudInput(engine);
+    if (key !== apiKeys[engine]) void saveApiKey(engine, key);
+  }
 });
 
 // The meeting language changes which packs and detector to prepare, not the engine: no dispose. The
