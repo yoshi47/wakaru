@@ -4,8 +4,8 @@ export const DEFAULT_GATEWAY_MODEL = 'anthropic/claude-haiku-5.5';
 
 /** The translation models of PLaMo API: the same model, free until 2027-01-31 as the trial. */
 export const PLAMO_API_MODELS = [
-  { id: 'plamo-3.0-translate-trial', label: 'PLaMo 3.0 Translate Trial（2027年1月31日まで無料）' },
-  { id: 'plamo-3.0-translate', label: 'PLaMo 3.0 Translate（入力 60円・出力 250円）' },
+  { id: 'plamo-3.0-translate-trial', label: 'PLaMo 3.0 Translate Trial' },
+  { id: 'plamo-3.0-translate', label: 'PLaMo 3.0 Translate' },
 ] as const;
 export type PlamoApiModel = (typeof PLAMO_API_MODELS)[number]['id'];
 export const DEFAULT_PLAMO_API_MODEL: PlamoApiModel = 'plamo-3.0-translate-trial';
