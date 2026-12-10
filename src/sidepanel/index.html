@@ -94,7 +94,7 @@
             <button id="engine-help" class="hint-button" type="button" aria-label="翻訳エンジンの説明" aria-describedby="engine-hint">?</button>
             <p id="engine-hint" class="field-hint" role="tooltip"></p>
           </div>
-          <fieldset class="segmented three" id="engine" aria-labelledby="engine-title" aria-describedby="engine-hint engine-status settings-note" disabled>
+          <fieldset class="segmented" id="engine" aria-labelledby="engine-title" aria-describedby="engine-hint engine-status settings-note" disabled>
             <div class="track">
               <label>
                 <input type="radio" name="engine" value="plamo" />
@@ -108,10 +108,14 @@
                 <input type="radio" name="engine" value="gateway" />
                 <span class="option-name">AI Gateway</span>
               </label>
+              <label>
+                <input type="radio" name="engine" value="plamo-api" />
+                <span class="option-name">PLaMo API</span>
+              </label>
             </div>
           </fieldset>
           <p id="engine-status" class="hint"></p>
-          <div id="gateway-setup" class="gateway-setup" hidden>
+          <div id="gateway-setup" class="cloud-setup" hidden>
             <label class="text-field">
               <span>API キー</span>
               <input type="password" id="gateway-key" autocomplete="off" spellcheck="false" aria-describedby="gateway-note" />
@@ -121,6 +125,17 @@
               <select id="gateway-model" aria-describedby="gateway-note"></select>
             </label>
             <p id="gateway-note" class="hint">聞き取った文字を Vercel AI Gateway 経由で、指定したモデルに送って翻訳します。音声は送りません。料金はキーの持ち主に請求されます。モデルの料金は100万トークンあたりです。</p>
+          </div>
+          <div id="plamo-api-setup" class="cloud-setup" hidden>
+            <label class="text-field">
+              <span>API キー</span>
+              <input type="password" id="plamo-api-key" autocomplete="off" spellcheck="false" aria-describedby="plamo-api-note" />
+            </label>
+            <label class="text-field">
+              <span>モデル</span>
+              <select id="plamo-api-model" aria-describedby="plamo-api-note"></select>
+            </label>
+            <p id="plamo-api-note" class="hint">聞き取った文字を PFN の PLaMo API に送って翻訳します。音声は送りません。有料版の料金は100万トークンあたりで、キーの持ち主に請求されます。</p>
           </div>
           <div class="field-head">
             <h3 class="field-title" id="lang-title">聞き取る言語</h3>

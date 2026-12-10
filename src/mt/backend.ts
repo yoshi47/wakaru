@@ -5,7 +5,7 @@ export type PrepareProgress = { phase: 'download' | 'load'; ratio?: number };
 export type Direction = readonly [from: Lang, to: Lang];
 
 export interface TranslatorBackend {
-  readonly id: 'plamo' | 'chrome' | 'gateway';
+  readonly id: 'plamo' | 'chrome' | 'gateway' | 'plamo-api';
   /** False before prepare() and after dispose(); for PLaMo also while it reloads after a crash. */
   readonly ready: boolean;
   /** `directions`: what the session will translate; Chrome makes only these (PLaMo ignores it). */

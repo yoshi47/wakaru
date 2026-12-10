@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS, loadGatewayKey, saveGatewayKey, saveSettings, settingsFrom } from '../src/settings';
+import { DEFAULT_SETTINGS, loadApiKey, saveApiKey, saveSettings, settingsFrom } from '../src/settings';
 
 const store = new Map<string, unknown>();
 vi.stubGlobal('chrome', {
@@ -16,19 +16,24 @@ vi.stubGlobal('chrome', {
 
 beforeEach(() => store.clear());
 
-describe('the AI Gateway key', () => {
-  it('is stored apart from the settings, which never carry it', async () => {
-    await saveGatewayKey('secret-key');
-    await saveSettings({ ...DEFAULT_SETTINGS, engine: 'gateway' });
-    expect(await loadGatewayKey()).toBe('secret-key');
-    expect(JSON.stringify(store.get('settings'))).not.toContain('secret-key');
+describe('the cloud API keys', () => {
+  it('are stored apart from the settings, which never carry them', async () => {
+    await saveApiKey('gateway', 'gateway-secret');
+    await saveApiKey('plamo-api', 'plamo-secret');
+    await saveSettings({ ...DEFAULT_SETTINGS, engine: 'plamo-api' });
+    expect(await loadApiKey('gateway')).toBe('gateway-secret');
+    expect(await loadApiKey('plamo-api')).toBe('plamo-secret');
+    const saved = JSON.stringify(store.get('settings'));
+    expect(saved).not.toContain('gateway-secret');
+    expect(saved).not.toContain('plamo-secret');
   });
 
-  it('is removed when saved empty', async () => {
-    await saveGatewayKey('secret-key');
-    await saveGatewayKey('');
-    expect(store.has('gatewayApiKey')).toBe(false);
-    expect(await loadGatewayKey()).toBe('');
+  it('are removed when saved empty, one engine at a time', async () => {
+    await saveApiKey('gateway', 'gateway-secret');
+    await saveApiKey('plamo-api', 'plamo-secret');
+    await saveApiKey('gateway', '');
+    expect(await loadApiKey('gateway')).toBe('');
+    expect(await loadApiKey('plamo-api')).toBe('plamo-secret');
   });
 });
 
@@ -70,6 +75,16 @@ describe('settingsFrom', () => {
     const s = settingsFrom({ engine: 'gateway', gatewayModel: ' openai/gpt-x ' });
     expect(s.engine).toBe('gateway');
     expect(s.gatewayModel).toBe('openai/gpt-x');
+  });
+
+  it('keeps the PLaMo API engine and a model it offers, and nothing else', () => {
+    const s = settingsFrom({ engine: 'plamo-api', plamoApiModel: 'plamo-3.0-translate' });
+    expect(s.engine).toBe('plamo-api');
+    expect(s.plamoApiModel).toBe('plamo-3.0-translate');
+    expect(settingsFrom(undefined).plamoApiModel).toBe('plamo-3.0-translate-trial');
+    expect(settingsFrom({ plamoApiModel: 'plamo-9' as 'plamo-3.0-translate' }).plamoApiModel).toBe(
+      'plamo-3.0-translate-trial',
+    );
   });
 
   it('falls back to the default model for an empty or missing one', () => {

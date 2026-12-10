@@ -1049,13 +1049,13 @@ body[data-target-missing] .target-title {
   resize: vertical;
 }
 
-.gateway-setup {
+.cloud-setup {
   display: grid;
   gap: var(--space-2);
   margin-block: var(--space-2);
 }
 
-.gateway-setup[hidden] {
+.cloud-setup[hidden] {
   display: none;
 }
 
@@ -1086,7 +1086,7 @@ body[data-target-missing] .target-title {
   opacity: 0.6;
 }
 
-.gateway-setup .hint {
+.cloud-setup .hint {
   margin: 0;
 }
 
