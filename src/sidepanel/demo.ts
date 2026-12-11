@@ -13,7 +13,14 @@ type Readiness = { langs: Check; detector: Check; engine: Check };
 export type DemoHooks = {
   subtitles: SubtitleView;
   transcript: Transcript;
-  set(state: State, message: string, readiness: Readiness, modelMissing: boolean, chromeAvailable: boolean): void;
+  set(
+    state: State,
+    message: string,
+    readiness: Readiness,
+    modelMissing: boolean,
+    chromeAvailable: boolean,
+    offTarget?: boolean,
+  ): void;
 };
 
 // Utterances of dev/utterances.json, with translations PLaMo gave in Task 4.
@@ -89,17 +96,26 @@ export function mountDemo(hooks: DemoHooks): void {
 
   const bar = document.createElement('div');
   bar.style.cssText =
-    'position:fixed;inset:auto 8px 92px auto;display:flex;gap:4px;padding:4px;border-radius:8px;background:oklch(0% 0 0 / .7);z-index:10';
+    'position:fixed;inset:auto 8px 92px auto;display:flex;align-items:center;gap:6px;padding:4px;border-radius:8px;background:oklch(0% 0 0 / .7);color:#fff;z-index:10';
   const select = document.createElement('select');
   for (const state of Object.keys(SCENES)) select.append(new Option(state, state));
   select.value = 'running';
+  // The off-target notice is a state of the panel, not of the session: shown for any scene.
+  const off = document.createElement('input');
+  off.type = 'checkbox';
+  off.id = 'demo-off-target';
+  const offLabel = document.createElement('label');
+  offLabel.htmlFor = off.id;
+  offLabel.textContent = '別タブを表示中';
+  offLabel.title = '準備中・開始中・停止中は出ません';
   const showScene = () => {
     const state = select.value as State;
     const [message, readiness, missing, chrome] = SCENES[state];
-    hooks.set(state, message, readiness, missing ?? false, chrome ?? false);
+    hooks.set(state, message, readiness, missing ?? false, chrome ?? false, off.checked);
   };
   select.addEventListener('change', showScene);
-  bar.append(select);
+  off.addEventListener('change', showScene);
+  bar.append(select, off, offLabel);
   document.body.append(bar);
   showScene();
 }
