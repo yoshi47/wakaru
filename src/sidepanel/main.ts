@@ -18,10 +18,22 @@ import {
   type LangMode,
   type Settings,
 } from '../settings';
-import { isSameTarget, loadTarget, onTargetChange, targetAlive, type Target } from '../shared/target';
+import {
+  isSameTarget,
+  loadActiveTab,
+  loadTarget,
+  onActiveTabChange,
+  onTargetChange,
+  saveTarget,
+  siteOf,
+  targetAlive,
+  targetLabel,
+  targetName,
+  type Target,
+} from '../shared/target';
 import { modelFile } from '../mt/plamo/modelStore';
 import { languageDetectorApi, speechRecognition, translatorApi } from '../types/web-ai';
-import { FIRST_MESSAGE, FIRST_RUN_LABEL, MODEL_MB } from './messages';
+import { FIRST_MESSAGE, FIRST_RUN_LABEL, MODEL_MB, offTargetNotice } from './messages';
 import { Session } from './session';
 import { canOfferChrome, CONTROLS, isFirstRun, next, type Control, type Event, type State } from './state';
 import { Transcript } from './transcript';
@@ -111,6 +123,7 @@ const micBadge = byId('mic-badge');
 const engineHint = byId('engine-hint');
 const glossaryEl = byId<HTMLTextAreaElement>('glossary');
 const messageEl = byId('message');
+const offTargetEl = byId('off-target');
 const progressEl = byId<HTMLProgressElement>('progress');
 const settingsNote = byId('settings-note');
 engineHint.textContent = `PLaMo は訳が自然で、初回に${MODEL_MB}MBのモデルをダウンロードします。Chrome 翻訳は軽くて速く、直訳寄りです。AI Gateway と PLaMo API は自分の API キーでクラウドのモデルを使い、聞き取った文字を送って翻訳します。`;
@@ -247,6 +260,10 @@ const windowId = (await chrome.windows.getCurrent()).id;
 let target: Target | null = null;
 /** The target tab is gone (closed or moved): 開始 waits for a new target. */
 let targetGone = false;
+/** The tab this window shows. It can differ from the target, whose audio is captured. */
+let activeTabId: number | null = null;
+/** An onActivated came before the first read: its tab is newer than the read's. */
+let activeTabChanged = false;
 /** The mic is not active in this run (it failed to start, or the device was removed). */
 let micFailure = false;
 /** The permission window already open, so that repeated 開始 does not make a second one. */
@@ -388,8 +405,21 @@ function render(): void {
   // A missing target says more than the state's own line, but not more than an error or a download.
   const targetNotice = targetGone ? TARGET_GONE_MESSAGE : !target ? NO_TARGET_MESSAGE : '';
   const text = progress?.detail || (targetNotice && state !== 'error' ? targetNotice : message);
-  // Rewriting the same text is announced again by some screen readers.
-  if (messageEl.textContent !== text) messageEl.textContent = text;
+  // The audio comes from the target, which need not be the tab on screen. A download has its own
+  // line, and a start or stop is too brief to act on: the notice shows once 開始 is possible or a
+  // session runs.
+  const shown = target && !targetGone ? target : null;
+  const offTargetLine =
+    shown &&
+    activeTabId !== null &&
+    activeTabId !== shown.tabId &&
+    state !== 'preparing' &&
+    state !== 'starting' &&
+    state !== 'stopping'
+      ? offTargetNotice(targetName(shown), state === 'running')
+      : '';
+  offTargetEl.classList.toggle('visually-hidden', !offTargetLine);
+  if (offTargetEl.textContent !== offTargetLine) offTargetEl.textContent = offTargetLine;
   progressEl.hidden = progress?.ratio === undefined;
   progressEl.value = progress?.ratio ?? 0;
   progressEl.setAttribute('aria-valuetext', `${Math.floor((progress?.ratio ?? 0) * 100)}%`);
@@ -414,7 +444,16 @@ function render(): void {
         !hasSubtitles ||
         QUIET.has(state) ||
         (state === 'ready' && (message === READY_MESSAGE || message === STOPPED_MESSAGE))));
-  bannerEl.toggleAttribute('data-quiet', quiet);
+  // The notice says the same when the state's line was quiet (the hero or top bar has it too):
+  // showing both would repeat the target name in two lines. A focused line stays. Clipped, not
+  // hidden: a display:none live region would drop its announcements (see .banner[data-quiet]).
+  messageEl.classList.toggle(
+    'visually-hidden',
+    quiet && !!offTargetLine && document.activeElement !== messageEl,
+  );
+  // Rewriting the same text is announced again by some screen readers.
+  if (messageEl.textContent !== text) messageEl.textContent = text;
+  bannerEl.toggleAttribute('data-quiet', quiet && !offTargetLine);
   // After the banner's text and visibility are set: it is where the focus goes when 開始 is
   // disabled by a missing target, and the message says what to do next (click the icon).
   if (focusInActions && !actionsEl.contains(document.activeElement)) {
@@ -433,12 +472,13 @@ function render(): void {
   const status = engineStatusText();
   // Never hidden: its line stays, so that a status coming and going does not move the sheet.
   engineStatus.textContent = status;
-  const name = target ? target.title || '対象のタブ' : '';
+  const name = target ? targetLabel(target) : '';
+  const known = target ? target.title || target.site || '' : '';
   titleEl.textContent = !target
     ? '対象のタブなし'
     : targetGone
-      ? target.title
-        ? `閉じたタブ: ${target.title}`
+      ? known
+        ? `閉じたタブ: ${known}`
         : '閉じたタブ'
       : name;
   titleEl.title = titleEl.textContent;
@@ -911,7 +951,7 @@ async function startSession(trustedGrant = false): Promise<void> {
     // The device can end between startTabAudio returning and this point: keep that notice.
     const micEndedDuringStart = micFailure;
     micFailure ||= started.micError !== undefined;
-    const name = tab.title ? `「${tab.title}」` : '対象のタブ';
+    const name = targetName(tab);
     dispatch(
       'started',
       started.micError
@@ -1278,12 +1318,64 @@ function acceptTarget(t: Target | null): void {
   targetGone = false;
   // The target messages belong to the missing state: the new target replaces them.
   if (message === TARGET_GONE_MESSAGE || message === NO_TARGET_MESSAGE) message = '';
+  // A click can land before the page has a title: try again for this target.
+  labelTried = -1;
   render();
+  void refreshTargetLabel();
 }
 
 // Before the first render: acceptTarget() renders, and the primary action should be the download
 // from the start when PLaMo's model is missing.
 if (backend instanceof PlamoBackend) modelMissing = !(await modelFile());
+
+/**
+ * Names a target whose title was empty when the icon was clicked (a tab still loading, say): the
+ * live title, or its site. One attempt per target and activation; a title is all this adds.
+ */
+let labelRefreshing = false;
+let labelTried = -1;
+async function refreshTargetLabel(): Promise<void> {
+  const t = target;
+  if (!t || t.title || labelRefreshing || labelTried === t.tabId) return;
+  labelRefreshing = true;
+  labelTried = t.tabId;
+  try {
+    const tab = await chrome.tabs.get(t.tabId);
+    if (target?.tabId !== t.tabId) return;
+    const title = tab.title?.trim() ?? '';
+    const site = t.site ?? siteOf(tab.url);
+    if (!title && (!site || site === t.site)) return;
+    target = { ...t, ...(title ? { title } : {}), ...(site ? { site } : {}) };
+    void saveTarget(target);
+    log(`target ${t.tabId} named by ${title ? 'title' : 'site'}`);
+    render();
+  } catch {
+    // The tab can close while the panel is open: markTargetGone() says so.
+  } finally {
+    labelRefreshing = false;
+  }
+}
+
+/** The tab on screen: followed to tell when it is not the one whose audio is captured. */
+function setActiveTab(tabId: number): void {
+  activeTabChanged = true;
+  if (tabId === activeTabId) return;
+  activeTabId = tabId;
+  log(`viewing tab ${tabId}${target ? ` (target ${target.tabId})` : ''}`);
+  // A page that had no title when the target was set may have one by now.
+  labelTried = -1;
+  void refreshTargetLabel();
+  // No target yet: there is nothing to compare, and the target's own render follows.
+  if (target) render();
+}
+
+// Listen before reading, so a switch made while reading is not overwritten by the older tab.
+if (windowId !== undefined && !demo) {
+  onActiveTabChange(windowId, setActiveTab);
+  const shownTab = await loadActiveTab(windowId);
+  if (!activeTabChanged && shownTab !== null) setActiveTab(shownTab);
+}
+
 // Listen before reading, so that a change made while reading is not missed.
 if (windowId !== undefined) onTargetChange(windowId, acceptTarget);
 const loaded = windowId === undefined ? null : await loadTarget(windowId);
@@ -1315,14 +1407,17 @@ if (demo) {
   // The sample scenes assume a target, whatever a real panel left in storage.
   target = { tabId: 0, title: 'Weekly sync – Google Meet', windowId: windowId ?? 0 };
   targetGone = false;
+  // The scenes are about a target on screen; the demo bar can switch to the off-target notice.
+  activeTabId = target.tabId;
   mountDemo({
     subtitles,
     transcript,
-    set: (s, text, r, missing, chrome) => {
+    set: (s, text, r, missing, chrome, offTarget = false) => {
       state = s;
       message = text;
       modelMissing = missing;
       chromeAvailable = chrome;
+      activeTabId = offTarget ? -1 : (target?.tabId ?? null);
       Object.assign(readiness, r);
       render();
     },

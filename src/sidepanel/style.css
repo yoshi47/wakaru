@@ -787,6 +787,15 @@ body[data-downloading] .stream .hero {
   color: var(--muted);
 }
 
+/* The tab on screen is not the captured one: the accent bar marks it apart from state lines. */
+.off-target {
+  margin: 0;
+  padding-inline-start: var(--space-2);
+  border-inline-start: 2px solid var(--busy);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
 body[data-state='error'] .banner {
   background: var(--danger-soft);
 }
